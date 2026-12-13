@@ -236,7 +236,8 @@ h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.025em; }
 .island {
   position: relative;
   pointer-events: auto;
-  width: var(--compact-width, 65px);
+  --compact-min-width: 92px;
+  width: var(--compact-width, var(--compact-min-width));
   max-width: calc(100vw - 16px);
   max-height: var(--todo-max-height);
   height: var(--compact-height, 36px);
@@ -292,6 +293,7 @@ h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.025em; }
   display: flex;
   align-items: center;
   width: max-content;
+  min-width: calc(var(--compact-min-width) - 2px);
   max-width: min(598px, calc(100vw - 18px));
   min-height: 34px;
   padding: 3px 4px;
@@ -312,6 +314,8 @@ h2 { font-size: 16px; font-weight: 600; letter-spacing: -0.025em; }
 
 .compact-open {
   display: flex;
+  flex-grow: 1;
+  justify-content: center;
   align-items: center;
   min-width: 0;
   min-height: 28px;
