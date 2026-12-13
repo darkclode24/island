@@ -1,0 +1,231 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
+  <title>Island</title>
+  <link rel="stylesheet" href="../node_modules/lucide-static/font/lucide.css">
+  <link rel="stylesheet" href="styles.css">
+  <script src="renderer.js" defer></script>
+</head>
+<body>
+  <div class="hover-zone" data-visibility="hidden">
+  <main class="island" data-expanded="false" data-panel="panel-calendar" aria-label="Island">
+    <div class="compact">
+      <button class="compact-open" id="expand" type="button" aria-label="Expand Island" aria-expanded="false" aria-controls="expanded">
+        <span class="compact-time" id="compact-time" data-tab="calendar">
+          <span id="compact-time-text"></span>
+          <span class="compact-time-dot" id="compact-time-dot" hidden aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16"><circle class="compact-time-ring" cx="8" cy="8" r="2"/><circle class="compact-time-core" cx="8" cy="8" r="2"/></svg></span>
+        </span>
+        <span class="compact-detail" id="compact-focus" data-tab="focus" hidden>
+          <i class="icon icon-timer" aria-hidden="true"></i>
+          <span></span>
+        </span>
+        <span class="compact-detail" id="compact-tasks" data-tab="todo" hidden>
+          <i class="icon icon-list-todo" id="compact-tasks-icon" aria-hidden="true"></i>
+          <span class="task-matrix" id="compact-tasks-matrix" aria-hidden="true" hidden><span></span><span></span><span></span><span></span></span>
+          <span class="compact-task-text" id="compact-tasks-text"></span>
+        </span>
+        <span class="compact-detail" id="compact-event" data-tab="calendar" hidden>
+          <i class="icon icon-calendar-days" aria-hidden="true"></i>
+          <span></span>
+        </span>
+        <span class="compact-detail compact-now-playing" id="compact-browser" data-tab="media" hidden>
+          <span class="media-wave mini-wave" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+          <span class="compact-media-title" id="compact-browser-title"></span>
+        </span>
+      </button>
+    </div>
+
+    <div class="expanded" id="expanded" inert>
+      <div class="panels">
+        <section class="panel calendar-panel" id="panel-calendar" role="tabpanel" aria-labelledby="tab-calendar">
+          <div class="calendar-header">
+            <button class="icon-button" id="previous-month" type="button" aria-label="Previous month">
+              <i class="icon icon-chevron-left" aria-hidden="true"></i>
+            </button>
+            <button class="calendar-month" id="calendar-month" type="button" title="Return to today"></button>
+            <button class="icon-button" id="next-month" type="button" aria-label="Next month">
+              <i class="icon icon-chevron-right" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="calendar-weekdays" id="calendar-weekdays" aria-hidden="true"></div>
+          <div class="calendar-days" id="calendar-days" role="group" aria-labelledby="calendar-month"></div>
+        </section>
+
+        <section class="panel media-panel" id="panel-media" role="tabpanel" aria-labelledby="tab-media" hidden>
+          <div class="track" id="media-idle">
+            <span class="track-art"><i class="icon icon-music-2" aria-hidden="true"></i></span>
+            <div class="track-info">
+              <h2>No browser media</h2>
+              <p class="muted">Play something in your browser</p>
+            </div>
+          </div>
+          <div class="browser-player" id="browser-player" hidden>
+            <div class="track">
+              <div class="track-meta">
+                <span class="track-art browser-art">
+                  <i class="icon icon-video" aria-hidden="true"></i>
+                  <img id="browser-artwork" alt="" hidden>
+                </span>
+                <div class="track-info">
+                  <h2 id="browser-title">Browser playback</h2>
+                  <p class="muted" id="browser-status"></p>
+                </div>
+              </div>
+            </div>
+            <div class="media-wave" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <div class="media-timeline" id="media-timeline" hidden>
+              <div class="media-scrub">
+                <div class="media-progress" id="media-progress" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100">
+                  <span></span>
+                </div>
+                <input type="range" class="media-seek" id="media-seek" min="0" max="1" step="any" value="0" aria-label="Seek playback" hidden>
+              </div>
+            </div>
+            <div class="media-transport" role="group" aria-label="Track controls">
+              <button class="icon-button" id="browser-previous" type="button" aria-label="Previous track" title="Previous track" disabled>
+                <i class="icon icon-skip-back" aria-hidden="true"></i>
+              </button>
+              <button class="icon-button primary-button media-play" id="browser-play" type="button" aria-label="Play browser media" title="Play browser media" disabled>
+                <i class="icon icon-play" aria-hidden="true"></i>
+              </button>
+              <button class="icon-button" id="browser-next" type="button" aria-label="Next track" title="Next track" disabled>
+                <i class="icon icon-skip-forward" aria-hidden="true"></i>
+              </button>
+            </div>
+          </div>
+        </section>
+
+        <section class="panel focus-panel" id="panel-focus" role="tabpanel" aria-labelledby="tab-focus" hidden>
+          <div class="focus-top">
+            <div class="focus-details">
+              <div class="mode-switch" role="group" aria-label="Pomodoro mode">
+                <button id="focus-mode" data-mode="focus" type="button" aria-pressed="true">Focus</button>
+                <button id="break-mode" data-mode="break" type="button" aria-pressed="false">Break</button>
+              </div>
+              <button class="timer-display" id="focus-time-button" type="button" aria-label="Edit focus duration">
+                <span id="focus-time" role="timer" aria-hidden="true">25:00</span>
+              </button>
+              <div class="duration-editor" id="duration-editor" hidden>
+                <input id="duration-input" type="text" inputmode="numeric" maxlength="3" aria-label="Focus duration in minutes" aria-describedby="duration-feedback">
+                <span aria-hidden="true">min</span>
+              </div>
+            </div>
+            <button class="focus-ring" id="focus-ring" type="button" aria-label="Start focus">
+              <svg class="focus-ring-arc" viewBox="0 0 96 96" aria-hidden="true">
+                <circle class="focus-ring-track" cx="48" cy="48" r="45"></circle>
+                <circle class="focus-ring-progress" cx="48" cy="48" r="45" pathLength="100"></circle>
+              </svg>
+              <i class="icon icon-timer" aria-hidden="true"></i>
+              <i class="icon icon-play" aria-hidden="true"></i>
+              <i class="icon icon-pause" aria-hidden="true"></i>
+            </button>
+          </div>
+          <div class="focus-actions">
+            <button class="focus-sessions" id="focus-sessions" type="button" aria-label="Edit focus sessions, 0 of 4 completed">0/4</button>
+            <input class="focus-sessions" id="session-input" type="text" maxlength="7" aria-label="Completed and target focus sessions" aria-describedby="duration-feedback" spellcheck="false" hidden>
+            <button class="icon-button focus-reset" id="focus-reset" type="button" aria-label="Reset timer" title="Reset timer">
+              <i class="icon icon-rotate-ccw" aria-hidden="true"></i>
+            </button>
+            <span class="muted focus-status" id="focus-status" role="status"></span>
+            <span class="muted" id="duration-feedback" role="status" hidden></span>
+          </div>
+          <div class="focus-task muted" id="focus-task" hidden>
+            <i class="icon icon-pin" aria-hidden="true"></i>
+            <span></span>
+          </div>
+        </section>
+
+        <section class="panel todo-panel" id="panel-todo" role="tabpanel" aria-labelledby="tab-todo" hidden>
+          <div class="todo-heading">
+            <div class="mode-switch" id="todo-tabs" role="tablist" aria-label="Task status">
+              <button id="todo-open-tab" type="button" role="tab" aria-selected="true" aria-controls="todo-entries">In Progress</button>
+              <button id="todo-done-tab" type="button" role="tab" aria-selected="false" aria-controls="todo-entries" tabindex="-1">Done</button>
+            </div>
+            <p class="muted" id="todo-count" role="status"></p>
+            <button id="todo-undo" type="button" hidden>Undo</button>
+          </div>
+          <form class="todo-form" id="todo-form">
+            <label class="visually-hidden" for="todo-input">New task</label>
+            <input id="todo-input" type="text" placeholder="Add a task" maxlength="180" required autocomplete="off">
+            <button class="icon-button primary-button" type="submit" aria-label="Add task" title="Add task" disabled>
+              <i class="icon icon-plus" aria-hidden="true"></i>
+            </button>
+          </form>
+          <div class="todo-scroll" id="todo-entries" role="tabpanel" aria-labelledby="todo-open-tab" tabindex="0">
+            <p class="todo-empty muted" id="todo-empty">No tasks yet</p>
+            <ul class="todo-list" id="todo-list" aria-label="Tasks"></ul>
+          </div>
+        </section>
+      </div>
+
+      <nav class="tabs" role="tablist" aria-label="Island tools">
+        <button id="tab-calendar" type="button" role="tab" aria-label="Calendar" title="Calendar" aria-controls="panel-calendar" aria-selected="true">
+          <i class="icon icon-calendar-days" aria-hidden="true"></i>
+        </button>
+        <button id="tab-media" type="button" role="tab" aria-label="Media" title="Media" aria-controls="panel-media" aria-selected="false" tabindex="-1">
+          <i class="icon icon-music-2" aria-hidden="true"></i>
+        </button>
+        <button id="tab-focus" type="button" role="tab" aria-label="Pomodoro" title="Pomodoro" aria-controls="panel-focus" aria-selected="false" tabindex="-1">
+          <i class="icon icon-timer" aria-hidden="true"></i>
+        </button>
+        <button id="tab-todo" type="button" role="tab" aria-label="To-do" title="To-do" aria-controls="panel-todo" aria-selected="false" tabindex="-1">
+          <i class="icon icon-list-todo" aria-hidden="true"></i>
+        </button>
+      </nav>
+      <div class="calendar-overlay" id="calendar-overlay" hidden>
+        <section class="calendar-popup" id="calendar-popup" role="dialog" aria-modal="true" aria-labelledby="calendar-date">
+          <div class="calendar-popup-header">
+            <h2 id="calendar-date"></h2>
+            <button class="icon-button" id="close-events" type="button" aria-label="Close events">
+              <i class="icon icon-x" aria-hidden="true"></i>
+            </button>
+          </div>
+          <form class="todo-form" id="event-form">
+            <label class="visually-hidden" for="event-input">New event</label>
+            <div class="event-field" id="event-field">
+              <button class="event-time-pill" id="event-time-pill" type="button" hidden aria-label="Edit event time" title="Click to edit time"></button>
+              <span class="event-time-sep" id="event-time-sep" hidden aria-hidden="true"></span>
+              <input id="event-input" type="text" placeholder="Add event..." maxlength="180" required autocomplete="off">
+            </div>
+            <button class="icon-button primary-button" id="add-event" type="submit" aria-label="Add event" disabled>
+              <i class="icon icon-plus" aria-hidden="true"></i>
+            </button>
+          </form>
+          <div class="todo-scroll" id="event-scroll" tabindex="0" role="region" aria-label="Events for selected date" hidden>
+            <ul class="todo-list event-list" id="event-list"></ul>
+          </div>
+        </section>
+      </div>
+    </div>
+  </main>
+  <aside class="monthly-window" id="monthly-window" aria-labelledby="monthly-heading" inert>
+    <div class="monthly-surface">
+      <div class="monthly-header">
+        <h2 id="monthly-heading">Monthly events</h2>
+        <p class="muted" id="monthly-count"></p>
+      </div>
+      <div class="todo-scroll monthly-scroll" id="monthly-scroll" tabindex="0" role="region" aria-label="Events in this month">
+        <ul class="monthly-list" id="monthly-list"></ul>
+        <div class="monthly-archive" id="monthly-archive" hidden>
+          <button class="monthly-archive-toggle" id="monthly-archive-toggle" type="button" aria-expanded="false" aria-controls="monthly-archived-list">
+            <i class="icon icon-chevron-right" aria-hidden="true"></i>
+            <span>Archived</span>
+            <span class="monthly-archive-count" id="monthly-archive-count"></span>
+          </button>
+          <ul class="monthly-list monthly-archived-list" id="monthly-archived-list" hidden></ul>
+        </div>
+      </div>
+    </div>
+  </aside>
+  </div>
+</body>
+</html>

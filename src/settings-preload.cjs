@@ -1,0 +1,14 @@
+const { contextBridge, ipcRenderer } = require('electron');
+
+contextBridge.exposeInMainWorld('islandSettings', {
+  getState: () => ipcRenderer.invoke('settings:get'),
+  setShortcut: (accelerator) => ipcRenderer.invoke('settings:set-shortcut', accelerator),
+  setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value),
+  toggleIsland: () => ipcRenderer.invoke('settings:toggle-island'),
+  close: () => ipcRenderer.send('settings:close'),
+  onState: (listener) => {
+    const handler = (_event, state) => listener(state);
+    ipcRenderer.on('settings:state', handler);
+    return () => ipcRenderer.removeListener('settings:state', handler);
+  },
+});

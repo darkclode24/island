@@ -1,0 +1,55 @@
+{
+  "name": "island-desktop",
+  "version": "1.0.0",
+  "private": true,
+  "description": "A compact desktop island for calendar events, media, Pomodoro, and to-dos.",
+  "author": "Island",
+  "main": "src/main.cjs",
+  "scripts": {
+    "start": "electron .",
+    "check": "node --check src/main.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/settings-preload.cjs && node --check src/settings.js",
+    "build": "electron-builder --win nsis",
+    "build:portable": "electron-builder --win portable"
+  },
+  "dependencies": {
+    "geist": "1.10.0",
+    "lucide-static": "1.89.0"
+  },
+  "devDependencies": {
+    "electron": "45.7.0",
+    "electron-builder": "26.18.0"
+  },
+  "build": {
+    "appId": "app.island.desktop",
+    "productName": "Island",
+    "files": [
+      "src/**",
+      "package.json",
+      "!node_modules/geist/**",
+      "node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
+      "node_modules/geist/LICENSE.txt",
+      "!node_modules/lucide-static/**",
+      "node_modules/lucide-static/font/lucide.css",
+      "node_modules/lucide-static/font/lucide.woff2",
+      "node_modules/lucide-static/LICENSE"
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "src/icon.ico",
+      "signExecutable": false
+    },
+    "nsis": {
+      "artifactName": "Island-${version}-${arch}-Setup.${ext}",
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": false,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Island",
+      "runAfterFinish": true
+    },
+    "portable": {
+      "artifactName": "Island-${version}-${arch}-Portable.${ext}"
+    }
+  }
+}
