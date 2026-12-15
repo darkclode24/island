@@ -23,12 +23,17 @@ let compactWidth;
 let compactHeight;
 let islandVisible = !desktopWindow.onVisibilityChange;
 let hideAckTimeout;
+let showFallbackTimeout;
+let hideTransitionHandler;
 let pointerRegionFrame;
 let lastPointerSignature = '';
 let clockTimeout;
 let ringMotion;
 let timerTimeout;
 let lastCompactLabel = '';
+let draggingIsland = false;
+let suppressClickUntil = 0;
+let dragCandidate = null;
 
 function measureCompactWidth() {
   if (compactTasksText.style.maxWidth && compact.offsetWidth + 2 === compactWidth
@@ -71,9 +76,11 @@ function selectTab(selectedTab, focus = false) {
   selectedTab.parentElement.style.setProperty('--selected', tabs.indexOf(selectedTab));
   if (changed && island.dataset.panel === 'panel-todo') updateTodoHeight();
   if (changed) {
+    if (monthPickerOpen) setMonthPickerOpen(false);
     updateBrowserProgress();
     updateTimer();
   }
+  syncMediaPanelOpen();
   updateMonthlyVisibility();
   sendPointerRegion();
 
@@ -111,7 +118,11 @@ function showExpandedView(expanded, restoreCompactFocus = false) {
   expandedView.inert = !expanded;
   expandButton.setAttribute('aria-expanded', expanded);
   updateBrowserProgress();
-  if (!expanded) updateReminder(new Date());
+  syncMediaPanelOpen();
+  if (!expanded) {
+    if (monthPickerOpen) setMonthPickerOpen(false);
+    updateReminder(new Date());
+  }
   updateTimer();
   updateMonthlyVisibility();
   sendPointerRegion();
@@ -163,7 +174,7 @@ function scheduleCollapse() {
 }
 
 function isEditing() {
-  return !calendarOverlay.hidden || (document.hasFocus()
+  return draggingIsland || !calendarOverlay.hidden || (document.hasFocus()
     && document.activeElement.matches('#todo-input, #duration-input, #session-input, #event-input, .inline-edit'));
 }
 
@@ -223,19 +234,33 @@ function onVisibilitySettled(event) {
 function setIslandVisibility(visible) {
   clearTimeout(hideAckTimeout);
   hideAckTimeout = undefined;
+  clearTimeout(showFallbackTimeout);
+  showFallbackTimeout = undefined;
+  if (hideTransitionHandler) {
+    hoverZone.removeEventListener('transitionend', hideTransitionHandler);
+    hideTransitionHandler = undefined;
+  }
   islandVisible = visible;
+  syncMediaPanelOpen();
   if (visible) {
     updateClock();
     updateTimer();
     hoverZone.removeEventListener('transitionend', onVisibilitySettled);
     hoverZone.addEventListener('transitionend', onVisibilitySettled);
-    requestAnimationFrame(() => {
-      if (!islandVisible) return;
+    let revealed = false;
+    const reveal = () => {
+      if (revealed || !islandVisible) return;
+      revealed = true;
+      clearTimeout(showFallbackTimeout);
+      showFallbackTimeout = undefined;
       hoverZone.dataset.visibility = 'visible';
       lastPointerSignature = '';
       sendPointerRegion();
       updateBrowserProgress();
-    });
+    };
+    requestAnimationFrame(reveal);
+    // Guarantee reveal even if Chromium delays rAF right after showInactive().
+    showFallbackTimeout = setTimeout(reveal, 50);
   } else {
     hoverZone.removeEventListener('transitionend', onVisibilitySettled);
     clearTimeout(clockTimeout);
@@ -251,13 +276,16 @@ function setIslandVisibility(visible) {
         done = true;
         clearTimeout(hideAckTimeout);
         hideAckTimeout = undefined;
-        hoverZone.removeEventListener('transitionend', onEnd);
+        if (hideTransitionHandler) {
+          hoverZone.removeEventListener('transitionend', hideTransitionHandler);
+          hideTransitionHandler = undefined;
+        }
         if (!islandVisible) desktopWindow.notifyHideComplete?.();
       };
-      const onEnd = (event) => {
+      hideTransitionHandler = (event) => {
         if (event.target === hoverZone && event.propertyName === 'transform') finish();
       };
-      hoverZone.addEventListener('transitionend', onEnd);
+      hoverZone.addEventListener('transitionend', hideTransitionHandler);
       hideAckTimeout = setTimeout(finish, 165);
     }
   }
@@ -268,6 +296,62 @@ if (desktopWindow.onVisibilityChange) {
 } else {
   hoverZone.dataset.visibility = 'visible';
 }
+
+desktopWindow.onLayoutChange?.((layout) => {
+  if (!layout) return;
+  document.body.dataset.align = layout.align || 'center';
+  document.body.dataset.companion = layout.companion || 'right';
+  hoverZone.style.setProperty('--custom-offset-x', `${layout.offsetX || 0}px`);
+  lastPointerSignature = '';
+  sendPointerRegion();
+});
+
+island.addEventListener('pointerdown', (event) => {
+  if (event.button !== 0 || !desktopWindow.startDrag) return;
+  const onCompact = Boolean(event.target.closest('.compact-open'));
+  const onInteractive = Boolean(event.target.closest(
+    'button, input, textarea, [tabindex="0"], a, label, .media-scrub, .editable, .monthly-title',
+  ));
+  if (!onCompact && onInteractive) return;
+  dragCandidate = {
+    pointerId: event.pointerId,
+    startX: event.screenX,
+    started: false,
+  };
+});
+
+window.addEventListener('pointermove', (event) => {
+  if (!dragCandidate || event.pointerId !== dragCandidate.pointerId) return;
+  if (!dragCandidate.started) {
+    if (Math.abs(event.screenX - dragCandidate.startX) < 6) return;
+    dragCandidate.started = true;
+    draggingIsland = true;
+    clearTimeout(openTimeout);
+    clearTimeout(leaveTimeout);
+    island.setAttribute('data-dragging', '');
+    try { island.setPointerCapture(event.pointerId); } catch {}
+    desktopWindow.startDrag();
+  }
+  desktopWindow.moveDrag?.();
+});
+
+function finishIslandDrag(event) {
+  if (!dragCandidate || (event && event.pointerId !== dragCandidate.pointerId)) return;
+  const wasDragging = dragCandidate.started;
+  const { pointerId } = dragCandidate;
+  dragCandidate = null;
+  if (!wasDragging) return;
+  suppressClickUntil = Date.now() + 180;
+  draggingIsland = false;
+  island.removeAttribute('data-dragging');
+  try { island.releasePointerCapture(pointerId); } catch {}
+  desktopWindow.endDrag?.();
+  lastPointerSignature = '';
+  sendPointerRegion();
+}
+
+window.addEventListener('pointerup', finishIslandDrag);
+window.addEventListener('pointercancel', finishIslandDrag);
 
 if (desktopWindow.fixedBounds && desktopWindow.onPointerZone) {
   desktopWindow.onPointerZone(updatePointerInside);
@@ -296,6 +380,7 @@ desktopWindow.onOpen?.(() => {
 });
 
 expandButton.addEventListener('click', (event) => {
+  if (Date.now() < suppressClickUntil) return;
   expandIsland(event.detail === 0, event.detail ? tabAtPointer(event.clientX) : undefined);
   if (event.detail > 0) expandButton.blur();
 });
@@ -304,6 +389,10 @@ document.addEventListener('keydown', (event) => {
   if (!calendarOverlay.hidden) {
     event.preventDefault();
     closeEventPopup();
+  } else if (monthPickerOpen) {
+    event.preventDefault();
+    setMonthPickerOpen(false);
+    calendarMonthButton.focus({ preventScroll: true });
   } else collapseIsland(true);
 });
 
@@ -349,6 +438,9 @@ const trackMeta = browserPlayer.querySelector('.track-meta');
 const browserTitle = byId('browser-title');
 const browserStatus = byId('browser-status');
 const browserArtwork = byId('browser-artwork');
+const browserArtIcon = byId('browser-art-icon');
+const mediaSourceSwitch = byId('media-source-switch');
+const mediaSourceCount = byId('media-source-count');
 const browserPlay = byId('browser-play');
 const browserPrevious = byId('browser-previous');
 const browserNext = byId('browser-next');
@@ -367,6 +459,16 @@ let progressMotion;
 let scrubPosition;
 let pendingSeek;
 let pendingSkip;
+let mediaPanelOpenSent = false;
+let mediaResumedAt = 0;
+let lastMediaPlaying = false;
+
+function syncMediaPanelOpen() {
+  const open = Boolean(islandVisible && wantsExpanded && island.dataset.panel === 'panel-media');
+  if (open === mediaPanelOpenSent) return;
+  mediaPanelOpenSent = open;
+  desktopWindow.setMediaPanelOpen?.(open);
+}
 
 function updateCompactDetails() {
   compactBrowser.hidden = !browserMedia || !compactEvent.hidden;
@@ -391,7 +493,18 @@ function timelinePosition(clock, now) {
 
 function syncMediaTimeline(sessionChanged) {
   const timeline = browserMedia?.timeline;
-  if (sessionChanged) pendingSkip = undefined;
+  const now = Date.now();
+  const isPlaying = Boolean(browserMedia?.playing);
+  if (sessionChanged) {
+    pendingSkip = undefined;
+    mediaResumedAt = 0;
+  } else if (isPlaying && !lastMediaPlaying) {
+    mediaResumedAt = now;
+  } else if (!isPlaying) {
+    mediaResumedAt = 0;
+  }
+  lastMediaPlaying = isPlaying;
+
   if (!Number.isFinite(timeline?.duration) || timeline.duration <= 0 || !Number.isFinite(timeline.position)) {
     mediaClock = undefined;
     scrubPosition = undefined;
@@ -400,9 +513,15 @@ function syncMediaTimeline(sessionChanged) {
     return;
   }
 
-  const now = Date.now();
-  const rate = browserMedia.playing ? (Number.isFinite(timeline.rate) ? timeline.rate : 1) : 0;
-  const elapsed = timeline.updatedAt > 0 ? Math.max(0, now - timeline.updatedAt) : 0;
+  const rate = isPlaying ? (Number.isFinite(timeline.rate) && timeline.rate > 0 ? timeline.rate : 1) : 0;
+  let elapsed = 0;
+  if (rate > 0 && timeline.updatedAt > 0 && timeline.updatedAt <= now + 5000) {
+    const anchor = mediaResumedAt > 0 ? Math.max(timeline.updatedAt, mediaResumedAt) : timeline.updatedAt;
+    const rawElapsed = Math.max(0, now - anchor);
+    if (rawElapsed <= Math.max(30000, timeline.duration * 1000)) {
+      elapsed = rawElapsed;
+    }
+  }
   const position = Math.max(0, Math.min(timeline.duration, timeline.position + elapsed * rate / 1000));
   const canSeek = Number.isFinite(timeline.seek?.min) && Number.isFinite(timeline.seek?.max)
     && timeline.seek.max > timeline.seek.min;
@@ -558,7 +677,7 @@ function renderPlayback(animateIcon = false) {
   }
 
   browserPlay.disabled = !browserMedia?.canToggle;
-  const label = playing ? 'Pause browser media' : 'Play browser media';
+  const label = playing ? 'Pause media' : 'Play media';
   if (browserPlay.getAttribute('aria-label') !== label) {
     browserPlay.setAttribute('aria-label', label);
     browserPlay.title = label;
@@ -610,11 +729,20 @@ function skipTrack(direction) {
 
 browserPrevious.addEventListener('click', () => skipTrack('previous'));
 browserNext.addEventListener('click', () => skipTrack('next'));
+mediaSourceSwitch.addEventListener('click', (event) => {
+  const sources = browserMedia?.sources;
+  if (!Array.isArray(sources) || sources.length < 2) return;
+  const currentIndex = Math.max(0, sources.findIndex((item) => item.active));
+  const nextSource = sources[(currentIndex + 1) % sources.length];
+  if (nextSource?.id) desktopWindow.selectMediaSource?.(nextSource.id);
+  if (event.detail > 0) mediaSourceSwitch.blur();
+});
 browserArtwork.addEventListener('error', () => { browserArtwork.hidden = true; });
 
 window.islandWindow.onBrowserMedia((session) => {
   const sessionChanged = browserMedia?.sessionKey !== session?.sessionKey;
-  const artwork = session?.artwork ?? (sessionChanged ? null : browserMedia?.artwork ?? null);
+  const hasArtworkField = Boolean(session && Object.hasOwn(session, 'artwork'));
+  const artwork = hasArtworkField ? session.artwork : (sessionChanged ? null : browserMedia?.artwork ?? null);
   const artworkChanged = artwork !== (browserMedia?.artwork ?? null);
   if (session && browserMedia && islandVisible && wantsExpanded && !reducedMotion.matches
     && island.dataset.panel === 'panel-media'
@@ -638,7 +766,7 @@ window.islandWindow.onBrowserMedia((session) => {
   renderPlayback();
 
   if (session) {
-    const title = session.title || `${session.browser} playback`;
+    const title = session.title || `${session.browser || 'Media'} playback`;
     if (browserTitle.textContent !== title) {
       browserTitle.textContent = title;
       browserTitle.title = title;
@@ -649,6 +777,30 @@ window.islandWindow.onBrowserMedia((session) => {
       browserStatus.textContent = status;
       browserStatus.title = status;
     }
+    const artIconClass = session.kind === 'video' ? 'icon icon-video' : 'icon icon-music-2';
+    if (browserArtIcon && browserArtIcon.className !== artIconClass) {
+      browserArtIcon.className = artIconClass;
+    }
+    const sources = Array.isArray(session.sources) ? session.sources : [];
+    const hasMultiple = sources.length > 1;
+    mediaSourceSwitch.hidden = !hasMultiple;
+    if (hasMultiple) {
+      const activeIdx = Math.max(0, sources.findIndex((item) => item.active));
+      const nextSource = sources[(activeIdx + 1) % sources.length];
+      mediaSourceCount.textContent = `${activeIdx + 1}/${sources.length}`;
+      const switchLabel = `Switch to ${nextSource?.name || 'next source'} (${sources.length} active sources)`;
+      mediaSourceSwitch.title = switchLabel;
+      mediaSourceSwitch.setAttribute('aria-label', switchLabel);
+    }
+    if (typeof session.audioLevel === 'number' && Number.isFinite(session.audioLevel)) {
+      const level = Math.max(0, Math.min(1, session.audioLevel));
+      browserPlayer.style.setProperty('--wave-gain', (0.38 + level * 0.78).toFixed(2));
+    } else if (sessionChanged) {
+      browserPlayer.style.setProperty('--wave-gain', '1');
+    }
+  } else {
+    mediaSourceSwitch.hidden = true;
+    browserPlayer.style.setProperty('--wave-gain', '1');
   }
 
   if (artworkChanged) {
@@ -741,7 +893,11 @@ for (const [key, value] of Object.entries(savedEvents ?? {})) {
 }
 
 const calendarMonthButton = byId('calendar-month');
+const previousMonthButton = byId('previous-month');
+const nextMonthButton = byId('next-month');
+const calendarWeekdays = byId('calendar-weekdays');
 const calendarDays = byId('calendar-days');
+const calendarPicker = byId('calendar-picker');
 const calendarPopup = byId('calendar-popup');
 const calendarPanels = expandedView.querySelector('.panels');
 const calendarNav = expandedView.querySelector('.tabs');
@@ -762,6 +918,7 @@ const monthlyArchiveToggle = byId('monthly-archive-toggle');
 const monthlyArchiveCount = byId('monthly-archive-count');
 const monthlyArchivedList = byId('monthly-archived-list');
 const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
+const shortMonthFormat = new Intl.DateTimeFormat(undefined, { month: 'short' });
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
 const dayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short', month: 'short', day: 'numeric' });
 const monthDayFormat = new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric' });
@@ -769,6 +926,8 @@ const weekdayFormat = new Intl.DateTimeFormat(undefined, { weekday: 'short' });
 const firstWeekday = (new Intl.Locale(weekdayFormat.resolvedOptions().locale).getWeekInfo?.().firstDay ?? 1) % 7;
 let todayKey = dateKey(new Date());
 let viewMonth = monthStart(new Date());
+let monthPickerOpen = false;
+let pickerYear = viewMonth.getFullYear();
 let selectedDay = null;
 let monthlyOpener;
 let monthHasEvents = false;
@@ -1226,20 +1385,96 @@ calendarPopup.addEventListener('keydown', (event) => {
   }
 });
 
+function renderMonthPicker() {
+  calendarMonthButton.textContent = String(pickerYear);
+  const now = new Date();
+  const nowYear = now.getFullYear();
+  const nowMonth = now.getMonth();
+  const viewYear = viewMonth.getFullYear();
+  const viewMonthIndex = viewMonth.getMonth();
+  const eventKeys = Object.keys(calendarEvents);
+  const buttons = [];
+  for (let month = 0; month < 12; month++) {
+    const button = document.createElement('button');
+    button.className = 'calendar-picker-month';
+    button.type = 'button';
+    button.dataset.month = String(month);
+    const label = shortMonthFormat.format(localDate(pickerYear, month, 1));
+    button.textContent = label;
+    button.setAttribute('aria-label', monthFormat.format(localDate(pickerYear, month, 1)));
+    button.setAttribute('aria-pressed', String(pickerYear === viewYear && month === viewMonthIndex));
+    if (pickerYear === nowYear && month === nowMonth) button.setAttribute('aria-current', 'date');
+    const prefix = `${String(pickerYear).padStart(4, '0')}-${padTime(month + 1)}-`;
+    if (eventKeys.some((key) => key.startsWith(prefix))) button.setAttribute('data-events', '');
+    buttons.push(button);
+  }
+  calendarPicker.replaceChildren(...buttons);
+}
+
+function setMonthPickerOpen(open) {
+  if (monthPickerOpen === open) return;
+  monthPickerOpen = open;
+  calendarMonthButton.setAttribute('aria-expanded', String(open));
+  calendarWeekdays.hidden = open;
+  calendarDays.hidden = open;
+  calendarPicker.hidden = !open;
+  if (open) {
+    pickerYear = viewMonth.getFullYear();
+    previousMonthButton.setAttribute('aria-label', 'Previous year');
+    nextMonthButton.setAttribute('aria-label', 'Next year');
+    renderMonthPicker();
+  } else {
+    previousMonthButton.setAttribute('aria-label', 'Previous month');
+    nextMonthButton.setAttribute('aria-label', 'Next month');
+    calendarMonthButton.textContent = monthFormat.format(viewMonth);
+  }
+  sendPointerRegion();
+}
+
 function showMonth(date) {
   viewMonth = monthStart(date);
   selectedDay = null;
+  if (monthPickerOpen) setMonthPickerOpen(false);
   renderCalendar();
 }
 
 for (let index = 0; index < 7; index++) {
   const weekday = document.createElement('span');
   weekday.textContent = weekdayFormat.format(localDate(2024, 0, 7 + (firstWeekday + index) % 7));
-  byId('calendar-weekdays').append(weekday);
+  calendarWeekdays.append(weekday);
 }
-byId('previous-month').addEventListener('click', () => showMonth(monthStart(viewMonth, -1)));
-byId('next-month').addEventListener('click', () => showMonth(monthStart(viewMonth, 1)));
-calendarMonthButton.addEventListener('click', () => showMonth(new Date()));
+previousMonthButton.addEventListener('click', () => {
+  if (monthPickerOpen) {
+    pickerYear = Math.max(1970, pickerYear - 1);
+    renderMonthPicker();
+  } else {
+    showMonth(monthStart(viewMonth, -1));
+  }
+});
+nextMonthButton.addEventListener('click', () => {
+  if (monthPickerOpen) {
+    pickerYear = Math.min(2100, pickerYear + 1);
+    renderMonthPicker();
+  } else {
+    showMonth(monthStart(viewMonth, 1));
+  }
+});
+calendarMonthButton.addEventListener('click', (event) => {
+  setMonthPickerOpen(!monthPickerOpen);
+  if (event.detail > 0) calendarMonthButton.blur();
+});
+calendarMonthButton.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  setMonthPickerOpen(false);
+  showMonth(new Date());
+});
+calendarPicker.addEventListener('click', (event) => {
+  const button = event.target.closest('button[data-month]');
+  if (!button) return;
+  const month = Number(button.dataset.month);
+  setMonthPickerOpen(false);
+  showMonth(localDate(pickerYear, month, 1));
+});
 calendarDays.addEventListener('click', (event) => {
   const key = event.target.closest('[data-date]')?.dataset.date;
   if (key) openEventPopup(key);
@@ -1300,6 +1535,9 @@ const focusRing = byId('focus-ring');
 const focusStroke = focusRing.querySelector('.focus-ring-progress');
 const focusSessions = byId('focus-sessions');
 const sessionInput = byId('session-input');
+const sessionDec = byId('session-dec');
+const sessionInc = byId('session-inc');
+const sessionClear = byId('session-clear');
 const focusStatus = byId('focus-status');
 const focusReset = byId('focus-reset');
 const compactFocus = byId('compact-focus');
@@ -1350,6 +1588,7 @@ function remainingTime() {
 
 function saveTimer() {
   localStorage.setItem(timerKey, JSON.stringify({ ...timer, completedSessions, sessionTarget }));
+  desktopWindow.scheduleTimer?.(timer.endsAt);
 }
 
 function prepareTimerBell() {
@@ -1358,7 +1597,7 @@ function prepareTimerBell() {
   toneContext.resume().catch(() => {});
 }
 
-function syncTimerBell() {
+function syncTimerBell(bellPlaying = false) {
   clearTimeout(bellSetupTimeout);
   clearTimeout(bellSuspendTimeout);
   if (timer.endsAt !== null) {
@@ -1366,25 +1605,94 @@ function syncTimerBell() {
     if (toneContext || remainingTime() < 1000) prepareTimerBell();
     else bellSetupTimeout = setTimeout(prepareTimerBell, 400);
   } else if (toneContext) {
-    // Allow both notes to finish before releasing the audio device.
-    bellSuspendTimeout = setTimeout(() => toneContext.suspend().catch(() => {}), 500);
+    // Allow the full multi-chime bell tail to finish before releasing the audio device.
+    bellSuspendTimeout = setTimeout(() => {
+      if (timer.endsAt === null) toneContext?.suspend().catch(() => {});
+    }, bellPlaying ? 3800 : 600);
+  }
+}
+
+function scheduleBellChime(ctx) {
+  const start = ctx.currentTime + 0.02;
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.value = -12;
+  compressor.knee.value = 12;
+  compressor.ratio.value = 4;
+  compressor.attack.value = 0.004;
+  compressor.release.value = 0.12;
+
+  const master = ctx.createGain();
+  master.gain.value = 0.68;
+  compressor.connect(master).connect(ctx.destination);
+
+  // Two warm ascending bell phrases (~3.0s total) so completion is unmistakable without harshness.
+  const notes = [
+    { freq: 659.25, offset: 0.00, decay: 0.65 },  // E5
+    { freq: 830.61, offset: 0.22, decay: 0.65 },  // G#5
+    { freq: 987.77, offset: 0.44, decay: 0.92 },  // B5
+    { freq: 659.25, offset: 1.32, decay: 0.65 },  // E5
+    { freq: 830.61, offset: 1.54, decay: 0.65 },  // G#5
+    { freq: 987.77, offset: 1.76, decay: 0.72 },  // B5
+    { freq: 1318.51, offset: 1.98, decay: 1.05 }, // E6
+  ];
+
+  const harmonics = [
+    { ratio: 1, peak: 0.54, decayScale: 1.0 },
+    { ratio: 2, peak: 0.18, decayScale: 0.55 },
+    { ratio: 3, peak: 0.06, decayScale: 0.28 },
+  ];
+
+  for (const { freq, offset, decay } of notes) {
+    const at = start + offset;
+    for (const { ratio, peak, decayScale } of harmonics) {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      const dur = Math.max(0.18, decay * decayScale);
+      osc.type = 'sine';
+      osc.frequency.value = freq * ratio;
+      gain.gain.setValueAtTime(0.0008, at);
+      gain.gain.exponentialRampToValueAtTime(peak, at + 0.014);
+      gain.gain.exponentialRampToValueAtTime(0.0008, at + dur);
+      osc.connect(gain).connect(compressor);
+      osc.start(at);
+      osc.stop(at + dur + 0.03);
+    }
   }
 }
 
 function playTimerBell() {
-  if (toneContext?.state !== 'running') return;
-  const start = toneContext.currentTime;
-  for (const [index, note] of [660, 880].entries()) {
-    const at = start + index * 0.16;
-    const oscillator = toneContext.createOscillator();
-    const gain = toneContext.createGain();
-    oscillator.frequency.value = note;
-    gain.gain.setValueAtTime(0.001, at);
-    gain.gain.exponentialRampToValueAtTime(0.16, at + 0.02);
-    gain.gain.exponentialRampToValueAtTime(0.001, at + 0.23);
-    oscillator.connect(gain).connect(toneContext.destination);
-    oscillator.start(at);
-    oscillator.stop(at + 0.24);
+  // Hidden Chromium windows on Windows can suspend Web Audio; use main-process native audio directly.
+  if (!islandVisible && desktopWindow.playSystemAlarm) {
+    desktopWindow.playSystemAlarm();
+    return;
+  }
+  try {
+    toneContext ??= new AudioContext();
+    const ctx = toneContext;
+    if (ctx.state === 'running') {
+      scheduleBellChime(ctx);
+      return;
+    }
+    let settled = false;
+    const fallback = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      desktopWindow.playSystemAlarm?.();
+    }, 150);
+    ctx.resume().then(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(fallback);
+      if (ctx.state === 'running') scheduleBellChime(ctx);
+      else desktopWindow.playSystemAlarm?.();
+    }).catch(() => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(fallback);
+      desktopWindow.playSystemAlarm?.();
+    });
+  } catch {
+    desktopWindow.playSystemAlarm?.();
   }
 }
 
@@ -1395,7 +1703,7 @@ function settleTimer() {
     if (timer.mode === 'focus') completedSessions = completedSessions === sessionTarget ? 1 : completedSessions + 1;
     saveTimer();
     playTimerBell();
-    syncTimerBell();
+    syncTimerBell(true);
     if (islandVisible && !reducedMotion.matches) {
       island.animate([
         { scale: 1, borderColor: '#282828' },
@@ -1458,6 +1766,9 @@ function updateTimer() {
     focusSessions.textContent = counter;
     focusSessions.setAttribute('aria-label', `Edit focus sessions, ${completedSessions} of ${sessionTarget} completed`);
   }
+  sessionDec.disabled = completedSessions <= 0;
+  sessionInc.disabled = completedSessions >= sessionTarget;
+  sessionClear.hidden = editingSessions || completedSessions === 0;
 
   const status = complete ? `${timer.mode === 'focus' ? 'Focus' : 'Break'} complete`
     : (!running && remainingMs < duration ? 'Paused' : '');
@@ -1567,6 +1878,9 @@ function finishSessionEdit(save, restoreFocus) {
   sessionInput.hidden = true;
   sessionInput.removeAttribute('aria-invalid');
   focusSessions.hidden = false;
+  sessionDec.hidden = false;
+  sessionInc.hidden = false;
+  sessionClear.hidden = completedSessions === 0;
   durationFeedback.hidden = true;
   if (save && valid) {
     settleTimer();
@@ -1578,13 +1892,40 @@ function finishSessionEdit(save, restoreFocus) {
   if (restoreFocus) focusSessions.focus({ preventScroll: true });
 }
 
+function adjustCompletedSessions(nextValue, button) {
+  settleTimer();
+  const clamped = Math.max(0, Math.min(sessionTarget, nextValue));
+  if (clamped === completedSessions) return;
+  completedSessions = clamped;
+  saveTimer();
+  updateTimer();
+  if (button && button.matches(':focus-visible') === false) button.blur();
+}
+
+sessionDec.addEventListener('click', (event) => {
+  adjustCompletedSessions(completedSessions - 1, event.detail > 0 ? sessionDec : null);
+});
+sessionInc.addEventListener('click', (event) => {
+  adjustCompletedSessions(completedSessions + 1, event.detail > 0 ? sessionInc : null);
+});
+sessionClear.addEventListener('click', (event) => {
+  adjustCompletedSessions(0, event.detail > 0 ? sessionClear : null);
+});
+
 focusSessions.addEventListener('click', () => {
   editingSessions = true;
   sessionInput.value = `${completedSessions}/${sessionTarget}`;
   focusSessions.hidden = true;
+  sessionDec.hidden = true;
+  sessionInc.hidden = true;
+  sessionClear.hidden = true;
   sessionInput.hidden = false;
   sessionInput.focus({ preventScroll: true });
   sessionInput.select();
+});
+focusSessions.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  adjustCompletedSessions(0, null);
 });
 sessionInput.addEventListener('input', () => {
   sessionInput.removeAttribute('aria-invalid');
@@ -1933,6 +2274,7 @@ byId('todo-tabs').addEventListener('keydown', (event) => {
 });
 
 const addTaskButton = todoForm.querySelector('button');
+let addTaskMotion;
 todoInput.addEventListener('input', () => {
   addTaskButton.disabled = !todoInput.value.trim();
 });
@@ -1942,7 +2284,12 @@ todoForm.addEventListener('submit', (event) => {
   if (!text) return;
   const task = { text, done: false, active: false };
   tasks.unshift(task);
-  todoList.prepend(taskItem(task));
+  const row = taskItem(task);
+  if (!reducedMotion.matches) {
+    row.classList.add('task-arrival');
+    row.addEventListener('animationend', () => row.classList.remove('task-arrival'), { once: true });
+  }
+  todoList.prepend(row);
   todoScroll.scrollTop = 0;
   saveTasks();
   updateTodoHeight();
@@ -1950,6 +2297,14 @@ todoForm.addEventListener('submit', (event) => {
   todoInput.value = '';
   addTaskButton.disabled = true;
   todoInput.focus();
+  if (!reducedMotion.matches) {
+    addTaskMotion?.cancel();
+    addTaskMotion = addTaskButton.animate([
+      { scale: 0.9 },
+      { scale: 1.035, offset: 0.65 },
+      { scale: 1 },
+    ], { duration: 180, easing: 'ease-out' });
+  }
 });
 
 setTodoStatus(false);
@@ -1960,7 +2315,11 @@ document.fonts.ready.then(() => {
 });
 updateClock();
 updateTimer();
-if (timer.endsAt !== null) syncTimerBell();
+if (timer.endsAt !== null) {
+  desktopWindow.scheduleTimer?.(timer.endsAt);
+  syncTimerBell();
+}
+desktopWindow.onTimerFire?.(() => updateTimer());
 reducedMotion.addEventListener('change', () => {
   updateTimer();
   updateBrowserProgress();

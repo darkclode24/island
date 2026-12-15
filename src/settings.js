@@ -8,6 +8,8 @@ const shortcutHint = document.getElementById('shortcut-hint');
 const launchAtLogin = document.getElementById('launch-at-login');
 const loginHint = document.getElementById('login-hint');
 const hideFullscreen = document.getElementById('hide-fullscreen');
+const positionGroup = document.getElementById('horizontal-position');
+const positionHint = document.getElementById('position-hint');
 const topOffsetGroup = document.getElementById('top-offset');
 const visibilityStatus = document.getElementById('visibility-status');
 const toggleIslandBtn = document.getElementById('toggle-island');
@@ -81,6 +83,14 @@ function render(state) {
     : 'Available in the installed Island app';
 
   hideFullscreen.checked = Boolean(state.hideInFullscreen);
+
+  positionGroup.querySelectorAll('button').forEach((button) => {
+    const selected = button.dataset.position === state.horizontalPosition;
+    button.setAttribute('aria-pressed', String(selected));
+  });
+  positionHint.textContent = state.horizontalPosition === 'custom'
+    ? 'Custom position (pick preset to snap)'
+    : 'Snap to edge or drag Island';
 
   topOffsetGroup.querySelectorAll('button').forEach((button) => {
     const selected = Number(button.dataset.offset) === state.topOffset;
@@ -191,6 +201,13 @@ launchAtLogin.addEventListener('change', async () => {
 
 hideFullscreen.addEventListener('change', async () => {
   const state = await api.setSetting('hideInFullscreen', hideFullscreen.checked);
+  if (state) render(state);
+});
+
+positionGroup.addEventListener('click', async (event) => {
+  const button = event.target.closest('button[data-position]');
+  if (!button) return;
+  const state = await api.setSetting('horizontalPosition', button.dataset.position);
   if (state) render(state);
 });
 

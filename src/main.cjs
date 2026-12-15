@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
+const { spawn } = require('node:child_process');
 const { app, BrowserWindow, globalShortcut, ipcMain, Menu, powerMonitor, screen, Tray } = require('electron');
 const { watchBrowserMedia } = require('./browser-media.cjs');
 const { watchWindowsSurface } = require('./windows-surface.cjs');
@@ -8,17 +9,19 @@ const onWindows = process.platform === 'win32';
 const fixedBounds = onWindows || process.platform === 'darwin';
 const iconPath = path.join(__dirname, 'icon.ico');
 const hoverGrace = 20;
-const mainColumnWidth = 616;
 const defaultShortcut = 'Alt+Shift+I';
 const validTopOffsets = new Set([0, 6, 12, 20]);
+const validHorizontalPositions = new Set(['left', 'center', 'right', 'custom']);
 const defaultSettings = {
   toggleShortcut: defaultShortcut,
   hideInFullscreen: true,
   topOffset: 12,
+  horizontalPosition: 'center',
+  customX: 0.5,
 };
 const windowSizes = {
   compact: { width: 208, height: 48 },
-  expanded: { width: 744, height: 332 },
+  expanded: { width: 824, height: 332 },
 };
 
 let island;
@@ -36,6 +39,7 @@ let registeredShortcut = '';
 let settings = { ...defaultSettings };
 let quitting = false;
 let hideTimer;
+let showSettleTimer;
 let pointerTimer;
 let pointerInterval;
 let lastCursor;
@@ -45,6 +49,106 @@ let pointerOrigin;
 let shrinkHold;
 let insideVisual = false;
 let insideZone = false;
+let dragState = null;
+let lastLayoutSig = '';
+let pomodoroWakeTimer;
+let alarmWavPath;
+let activeAlarmProcess;
+
+function ensureAlarmWav() {
+  if (alarmWavPath && fs.existsSync(alarmWavPath)) return alarmWavPath;
+  const target = path.join(app.getPath('temp'), 'island-pomodoro-chime-v1.wav');
+  if (fs.existsSync(target)) {
+    alarmWavPath = target;
+    return alarmWavPath;
+  }
+  const sampleRate = 22050;
+  const totalSec = 3.15;
+  const numSamples = Math.ceil(sampleRate * totalSec);
+  const mix = new Float32Array(numSamples);
+  const notes = [
+    { freq: 659.25, offset: 0.00, decay: 0.65 },
+    { freq: 830.61, offset: 0.22, decay: 0.65 },
+    { freq: 987.77, offset: 0.44, decay: 0.92 },
+    { freq: 659.25, offset: 1.32, decay: 0.65 },
+    { freq: 830.61, offset: 1.54, decay: 0.65 },
+    { freq: 987.77, offset: 1.76, decay: 0.72 },
+    { freq: 1318.51, offset: 1.98, decay: 1.05 },
+  ];
+  const harmonics = [
+    { ratio: 1, peak: 0.54, decayScale: 1.0 },
+    { ratio: 2, peak: 0.18, decayScale: 0.55 },
+    { ratio: 3, peak: 0.06, decayScale: 0.28 },
+  ];
+  for (const { freq, offset, decay } of notes) {
+    const startIdx = Math.floor(offset * sampleRate);
+    for (const { ratio, peak, decayScale } of harmonics) {
+      const dur = Math.max(0.18, decay * decayScale);
+      const len = Math.min(numSamples - startIdx, Math.ceil(dur * sampleRate));
+      const omega = 2 * Math.PI * freq * ratio / sampleRate;
+      const attackSamples = Math.max(1, Math.floor(0.014 * sampleRate));
+      const decayRate = Math.log(0.0008 / peak) / Math.max(1, len - attackSamples);
+      for (let i = 0; i < len; i++) {
+        const env = i < attackSamples
+          ? (i / attackSamples) * peak
+          : peak * Math.exp(decayRate * (i - attackSamples));
+        mix[startIdx + i] += Math.sin(omega * i) * env;
+      }
+    }
+  }
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  for (let i = 0; i < numSamples; i++) {
+    // Soft-clip limiter matching the Web Audio compressor feel.
+    const v = Math.tanh(mix[i] * 0.85);
+    buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(v * 32767))), 44 + i * 2);
+  }
+  fs.writeFileSync(target, buf);
+  alarmWavPath = target;
+  return alarmWavPath;
+}
+
+function playNativeAlarm() {
+  if (!onWindows) return false;
+  try {
+    const wav = ensureAlarmWav();
+    if (activeAlarmProcess && !activeAlarmProcess.killed) {
+      try { activeAlarmProcess.kill(); } catch {}
+    }
+    const child = spawn('powershell.exe', [
+      '-NoProfile',
+      '-NonInteractive',
+      '-WindowStyle',
+      'Hidden',
+      '-Command',
+      '(New-Object System.Media.SoundPlayer $env:ISLAND_CHIME).PlaySync()',
+    ], {
+      env: { ...process.env, ISLAND_CHIME: wav },
+      stdio: 'ignore',
+      windowsHide: true,
+    });
+    activeAlarmProcess = child;
+    child.on('exit', () => {
+      if (activeAlarmProcess === child) activeAlarmProcess = undefined;
+    });
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const isHidden = () => hiddenByUser || (settings.hideInFullscreen && hiddenForFullscreen);
 
@@ -60,6 +164,8 @@ function loadSettings() {
         toggleShortcut: typeof raw.toggleShortcut === 'string' ? raw.toggleShortcut.trim() : defaultSettings.toggleShortcut,
         hideInFullscreen: typeof raw.hideInFullscreen === 'boolean' ? raw.hideInFullscreen : defaultSettings.hideInFullscreen,
         topOffset: validTopOffsets.has(raw.topOffset) ? raw.topOffset : defaultSettings.topOffset,
+        horizontalPosition: validHorizontalPositions.has(raw.horizontalPosition) ? raw.horizontalPosition : defaultSettings.horizontalPosition,
+        customX: Number.isFinite(raw.customX) ? Math.max(0, Math.min(1, raw.customX)) : defaultSettings.customX,
       };
     }
   } catch {
@@ -99,6 +205,8 @@ function getSettingsState() {
     defaultShortcut,
     hideInFullscreen: settings.hideInFullscreen,
     topOffset: settings.topOffset,
+    horizontalPosition: settings.horizontalPosition,
+    customX: settings.customX,
     hiddenByUser,
     canLaunchAtLogin: app.isPackaged,
     launchAtLogin: getLaunchAtLogin(),
@@ -155,27 +263,86 @@ function applyToggleShortcut(nextAccelerator) {
   return { ok: true, state: getSettingsState() };
 }
 
-function islandBounds() {
-  const { x, y, width } = screen.getPrimaryDisplay().workArea;
+function computeIslandGeometry() {
+  const { x: areaX, y: areaY, width: areaWidth } = screen.getPrimaryDisplay().workArea;
+  const expandedSize = {
+    width: Math.min(windowSizes.expanded.width, areaWidth),
+    height: windowSizes.expanded.height,
+  };
   const size = fixedBounds || expanded
-    ? windowSizes.expanded
-    : { ...windowSizes.compact, width: compactWidth };
-  const centered = x + Math.round((width - Math.min(size.width, mainColumnWidth)) / 2);
+    ? expandedSize
+    : { ...windowSizes.compact, width: Math.min(compactWidth, areaWidth) };
+
+  const halfPanel = 192; // 180px half expanded island + 12px screen margin
+  const minCenter = areaX + Math.min(halfPanel, Math.floor(areaWidth / 2));
+  const maxCenter = areaX + Math.max(areaWidth - halfPanel, Math.floor(areaWidth / 2));
+
+  let winX;
+  let align = 'center';
+  let companion = 'right';
+  let offsetX = 0;
+  let centerX = areaX + Math.round(areaWidth / 2);
+
+  if (settings.horizontalPosition === 'left') {
+    winX = areaX;
+    align = 'left';
+    companion = 'right';
+    centerX = minCenter;
+  } else if (settings.horizontalPosition === 'right') {
+    winX = areaX + areaWidth - size.width;
+    align = 'right';
+    companion = 'left';
+    centerX = maxCenter;
+  } else if (settings.horizontalPosition === 'custom') {
+    centerX = minCenter + Math.round(settings.customX * Math.max(0, maxCenter - minCenter));
+    const halfWin = Math.round(size.width / 2);
+    winX = Math.max(areaX, Math.min(centerX - halfWin, areaX + areaWidth - size.width));
+    offsetX = centerX - (winX + halfWin);
+    align = 'center';
+    companion = centerX + 192 + 216 + 12 > areaX + areaWidth ? 'left' : 'right';
+  } else {
+    winX = areaX + Math.round((areaWidth - size.width) / 2);
+    align = 'center';
+    companion = centerX + 192 + 216 + 12 > areaX + areaWidth ? 'left' : 'right';
+  }
 
   return {
-    ...size,
-    x: Math.max(x, Math.min(centered, x + width - size.width)),
-    y: y + settings.topOffset,
+    bounds: {
+      ...size,
+      x: winX,
+      y: areaY + settings.topOffset,
+    },
+    layout: { align, companion, offsetX },
+    centerX,
+    minCenter,
+    maxCenter,
+    areaX,
+    areaWidth,
   };
 }
 
-function positionIsland() {
+function sendLayout(layout, force = false) {
+  if (!island || island.isDestroyed() || island.webContents.isDestroyed()
+    || island.webContents.isLoadingMainFrame()) return;
+  const sig = `${layout.align}|${layout.companion}|${layout.offsetX}`;
+  if (!force && sig === lastLayoutSig) return;
+  lastLayoutSig = sig;
+  island.webContents.send('island:layout', layout);
+}
+
+function islandBounds() {
+  return computeIslandGeometry().bounds;
+}
+
+function positionIsland(forceLayout = false) {
   if (!island || island.isDestroyed()) return;
-  island.setBounds(islandBounds());
+  const { bounds, layout } = computeIslandGeometry();
+  island.setBounds(bounds);
   if (fixedBounds) {
     pointerOrigin = island.getContentBounds();
     pointerInterval = pointerPollInterval();
   }
+  sendLayout(layout, forceLayout);
   if (!isHidden() && island.isVisible()) {
     island.setAlwaysOnTop(true, 'screen-saver');
   }
@@ -216,18 +383,31 @@ function ensureIslandVisible() {
   if (quitting || !island || island.isDestroyed() || isHidden()) return;
   clearTimeout(hideTimer);
   hideTimer = undefined;
+  clearTimeout(showSettleTimer);
+  showSettleTimer = undefined;
   insideVisual = false;
   insideZone = false;
   shrinkHold = undefined;
   if (island.isMinimized()) island.restore();
-  island.showInactive();
-  island.setAlwaysOnTop(true, 'screen-saver');
   positionIsland();
+  island.showInactive();
+  island.moveTop();
+  island.setAlwaysOnTop(true, 'screen-saver');
   if (fixedBounds) {
+    pointerOrigin = island.getContentBounds();
     island.setIgnoreMouseEvents(true);
     schedulePointerPoll(pointerPollInterval());
   }
   sendVisibility(true);
+  // Re-assert topmost after Windows finishes fullscreen exit DWM transitions.
+  showSettleTimer = setTimeout(() => {
+    showSettleTimer = undefined;
+    if (quitting || !island || island.isDestroyed() || isHidden()) return;
+    if (!island.isVisible()) island.showInactive();
+    island.moveTop();
+    island.setAlwaysOnTop(true, 'screen-saver');
+    if (fixedBounds) pointerOrigin = island.getContentBounds();
+  }, 160);
 }
 
 function syncIslandVisibility() {
@@ -237,9 +417,12 @@ function syncIslandVisibility() {
   mediaWatcher?.setVisible(!nextHidden);
   if (!island || island.isDestroyed()) return;
   if (nextHidden) {
+    clearTimeout(showSettleTimer);
+    showSettleTimer = undefined;
     insideVisual = false;
     insideZone = false;
     shrinkHold = undefined;
+    dragState = null;
     stopPointerPoll();
     if (fixedBounds) island.setIgnoreMouseEvents(true);
     if (!island.webContents.isDestroyed()) {
@@ -300,6 +483,10 @@ function readSurface(region) {
 function updatePointerZone() {
   pointerTimer = undefined;
   if (isHidden() || quitting || !island || island.isDestroyed()) return;
+  if (dragState) {
+    schedulePointerPoll(pointerInterval || 16);
+    return;
+  }
   if (!island.isVisible() || island.isMinimized() || !pointerOrigin || !pointerRegion) {
     schedulePointerPoll(50);
     return;
@@ -390,6 +577,8 @@ function createIsland() {
     pointerInterval = pointerPollInterval();
   }
   island.webContents.on('did-finish-load', () => {
+    lastLayoutSig = '';
+    sendLayout(computeIslandGeometry().layout, true);
     island?.webContents.send('island:browser-media', browserMedia);
     if (island?.isVisible() && !isHidden()) sendVisibility(true);
   });
@@ -439,6 +628,9 @@ function createIsland() {
   island.on('closed', () => {
     stopPointerPoll();
     clearTimeout(hideTimer);
+    clearTimeout(showSettleTimer);
+    clearTimeout(pomodoroWakeTimer);
+    pomodoroWakeTimer = undefined;
     surfaceWatcher?.stop();
     surfaceWatcher = undefined;
     island = undefined;
@@ -456,7 +648,7 @@ function openSettingsWindow() {
   }
   settingsWindow = new BrowserWindow({
     width: 356,
-    height: 402,
+    height: 458,
     title: 'Island Settings',
     icon: iconPath,
     show: false,
@@ -539,6 +731,7 @@ function isSettingsFrame(event) {
 if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
+  app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
   app.on('second-instance', () => {
     setUserHidden(false);
     ensureIslandVisible();
@@ -578,6 +771,13 @@ if (!app.requestSingleInstanceLock()) {
       syncIslandVisibility();
     } else if (key === 'topOffset' && validTopOffsets.has(value)) {
       settings.topOffset = value;
+      saveSettings();
+      positionIsland();
+    } else if (key === 'horizontalPosition' && validHorizontalPositions.has(value) && value !== 'custom') {
+      settings.horizontalPosition = value;
+      if (value === 'left') settings.customX = 0;
+      else if (value === 'center') settings.customX = 0.5;
+      else if (value === 'right') settings.customX = 1;
       saveSettings();
       positionIsland();
     }
@@ -648,6 +848,87 @@ if (!app.requestSingleInstanceLock()) {
     }
   });
 
+  ipcMain.on('island:browser-select-source', (event, sourceId) => {
+    if (isIslandFrame(event) && typeof sourceId === 'string' && sourceId.trim()) {
+      mediaWatcher?.selectSource(sourceId.trim());
+    }
+  });
+
+  ipcMain.on('island:media-panel-open', (event, open) => {
+    if (isIslandFrame(event) && typeof open === 'boolean') {
+      mediaWatcher?.setMediaPanelOpen(open);
+    }
+  });
+
+  ipcMain.on('island:timer-schedule', (event, endsAt) => {
+    if (!isIslandFrame(event)) return;
+    clearTimeout(pomodoroWakeTimer);
+    pomodoroWakeTimer = undefined;
+    if (!Number.isFinite(endsAt)) return;
+    const delay = Math.max(0, endsAt - Date.now()) + 20;
+    pomodoroWakeTimer = setTimeout(() => {
+      pomodoroWakeTimer = undefined;
+      if (island && !island.isDestroyed() && !island.webContents.isDestroyed()) {
+        island.webContents.send('island:timer-fire');
+      }
+    }, delay);
+  });
+
+  ipcMain.on('island:play-alarm', (event) => {
+    if (!isIslandFrame(event)) return;
+    playNativeAlarm();
+  });
+
+  ipcMain.on('island:drag-start', (event) => {
+    if (!isIslandFrame(event) || !island || island.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const geom = computeIslandGeometry();
+    dragState = {
+      startCursorX: cursor.x,
+      startCenterX: geom.centerX,
+      minCenter: geom.minCenter,
+      maxCenter: geom.maxCenter,
+      areaX: geom.areaX,
+      areaWidth: geom.areaWidth,
+    };
+    if (fixedBounds) {
+      insideVisual = true;
+      island.setIgnoreMouseEvents(false);
+    }
+  });
+
+  ipcMain.on('island:drag-move', (event) => {
+    if (!isIslandFrame(event) || !dragState || !island || island.isDestroyed()) return;
+    const cursor = screen.getCursorScreenPoint();
+    const span = Math.max(1, dragState.maxCenter - dragState.minCenter);
+    const nextCenter = Math.max(dragState.minCenter, Math.min(dragState.maxCenter,
+      dragState.startCenterX + (cursor.x - dragState.startCursorX)));
+    settings.horizontalPosition = 'custom';
+    settings.customX = (nextCenter - dragState.minCenter) / span;
+    positionIsland();
+  });
+
+  ipcMain.on('island:drag-end', (event) => {
+    if (!isIslandFrame(event) || !dragState) return;
+    const geom = computeIslandGeometry();
+    const mid = dragState.areaX + Math.round(dragState.areaWidth / 2);
+    if (Math.abs(geom.centerX - mid) <= 20) {
+      settings.horizontalPosition = 'center';
+      settings.customX = 0.5;
+    } else if (geom.centerX - dragState.minCenter <= 16) {
+      settings.horizontalPosition = 'left';
+      settings.customX = 0;
+    } else if (dragState.maxCenter - geom.centerX <= 16) {
+      settings.horizontalPosition = 'right';
+      settings.customX = 1;
+    }
+    dragState = null;
+    saveSettings();
+    positionIsland(true);
+    notifySettingsWindow();
+    if (fixedBounds) schedulePointerPoll(pointerInterval || 16);
+  });
+
   app.whenReady().then(() => {
     loadSettings();
     if (onWindows) {
@@ -661,14 +942,17 @@ if (!app.requestSingleInstanceLock()) {
     mediaWatcher = watchBrowserMedia((session) => {
       // Keep a complete snapshot for reloads. Ordinary timeline updates omit artwork.
       const sameTrack = session && browserMedia?.sessionKey === session.sessionKey;
-      browserMedia = sameTrack ? { ...session, artwork: session.artwork ?? browserMedia.artwork } : session;
+      const hasArtworkField = Boolean(session && Object.hasOwn(session, 'artwork'));
+      browserMedia = sameTrack && !hasArtworkField
+        ? { ...session, artwork: browserMedia.artwork }
+        : session;
       if (!isHidden() && island && !island.webContents.isLoadingMainFrame()) {
         island.webContents.send('island:browser-media', session);
       }
     });
-    screen.on('display-metrics-changed', positionIsland);
-    screen.on('display-added', positionIsland);
-    screen.on('display-removed', positionIsland);
+    screen.on('display-metrics-changed', () => positionIsland(true));
+    screen.on('display-added', () => positionIsland(true));
+    screen.on('display-removed', () => positionIsland(true));
     powerMonitor.on('resume', ensureIslandVisible);
     powerMonitor.on('unlock-screen', ensureIslandVisible);
     app.on('activate', () => {
@@ -688,5 +972,8 @@ if (!app.requestSingleInstanceLock()) {
     tray?.destroy();
     mediaWatcher?.stop();
     surfaceWatcher?.stop();
+    if (activeAlarmProcess && !activeAlarmProcess.killed) {
+      try { activeAlarmProcess.kill(); } catch {}
+    }
   });
 }

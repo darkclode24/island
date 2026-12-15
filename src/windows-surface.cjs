@@ -1,7 +1,14 @@
 const { spawn } = require('node:child_process');
-const { readFileSync } = require('node:fs');
+const fs = require('node:fs');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
+
+function resolveScriptPath(filename) {
+  const unpackedDir = __dirname.replace(/app\.asar([\\/]|$)/i, 'app.asar.unpacked$1');
+  const candidate = path.join(unpackedDir, filename);
+  if (fs.existsSync(candidate)) return candidate;
+  return path.join(__dirname, filename);
+}
 
 function readNativeHwnd(window) {
   const handle = window.getNativeWindowHandle();
@@ -14,7 +21,7 @@ function watchWindowsSurface(window, { onFullscreenChange, onRestored, initialUs
 
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows',
     'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const source = readFileSync(path.join(__dirname, 'windows-surface.ps1'), 'utf8');
+  const scriptPath = resolveScriptPath('windows-surface.ps1');
   const hwnd = readNativeHwnd(window);
   let child;
   let output;
@@ -43,11 +50,12 @@ function watchWindowsSurface(window, { onFullscreenChange, onRestored, initialUs
     child = spawn(shell, [
       '-NoProfile',
       '-NonInteractive',
-      '-Command',
-      '$s = $env:ISLAND_SURFACE_SCRIPT; Remove-Item Env:ISLAND_SURFACE_SCRIPT; Invoke-Expression $s',
+      '-ExecutionPolicy',
+      'Bypass',
+      '-File',
+      scriptPath,
     ], {
       windowsHide: true,
-      env: { ...process.env, ISLAND_SURFACE_SCRIPT: source },
       stdio: ['pipe', 'pipe', 'ignore'],
     });
     output = createInterface({ input: child.stdout });

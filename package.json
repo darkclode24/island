@@ -22,6 +22,9 @@
   "build": {
     "appId": "app.island.desktop",
     "productName": "Island",
+    "asarUnpack": [
+      "src/*.ps1"
+    ],
     "files": [
       "src/**",
       "package.json",

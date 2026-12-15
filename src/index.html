@@ -45,35 +45,40 @@
             <button class="icon-button" id="previous-month" type="button" aria-label="Previous month">
               <i class="icon icon-chevron-left" aria-hidden="true"></i>
             </button>
-            <button class="calendar-month" id="calendar-month" type="button" title="Return to today"></button>
+            <button class="calendar-month" id="calendar-month" type="button" aria-expanded="false" aria-controls="calendar-picker" title="Pick month &amp; year · Right-click for today"></button>
             <button class="icon-button" id="next-month" type="button" aria-label="Next month">
               <i class="icon icon-chevron-right" aria-hidden="true"></i>
             </button>
           </div>
           <div class="calendar-weekdays" id="calendar-weekdays" aria-hidden="true"></div>
           <div class="calendar-days" id="calendar-days" role="group" aria-labelledby="calendar-month"></div>
+          <div class="calendar-picker" id="calendar-picker" role="group" aria-label="Choose month" hidden></div>
         </section>
 
         <section class="panel media-panel" id="panel-media" role="tabpanel" aria-labelledby="tab-media" hidden>
           <div class="track" id="media-idle">
             <span class="track-art"><i class="icon icon-music-2" aria-hidden="true"></i></span>
             <div class="track-info">
-              <h2>No browser media</h2>
-              <p class="muted">Play something in your browser</p>
+              <h2>Nothing playing</h2>
+              <p class="muted">Play music or video to control it here</p>
             </div>
           </div>
           <div class="browser-player" id="browser-player" hidden>
             <div class="track">
               <div class="track-meta">
                 <span class="track-art browser-art">
-                  <i class="icon icon-video" aria-hidden="true"></i>
+                  <i class="icon icon-music-2" id="browser-art-icon" aria-hidden="true"></i>
                   <img id="browser-artwork" alt="" hidden>
                 </span>
                 <div class="track-info">
-                  <h2 id="browser-title">Browser playback</h2>
+                  <h2 id="browser-title">Media playback</h2>
                   <p class="muted" id="browser-status"></p>
                 </div>
               </div>
+              <button class="media-source-switch" id="media-source-switch" type="button" hidden aria-label="Switch media source" title="Switch media source">
+                <i class="icon icon-layers" aria-hidden="true"></i>
+                <span id="media-source-count"></span>
+              </button>
             </div>
             <div class="media-wave" aria-hidden="true">
               <span></span><span></span><span></span><span></span><span></span><span></span>
@@ -94,7 +99,7 @@
               <button class="icon-button" id="browser-previous" type="button" aria-label="Previous track" title="Previous track" disabled>
                 <i class="icon icon-skip-back" aria-hidden="true"></i>
               </button>
-              <button class="icon-button primary-button media-play" id="browser-play" type="button" aria-label="Play browser media" title="Play browser media" disabled>
+              <button class="icon-button primary-button media-play" id="browser-play" type="button" aria-label="Play media" title="Play media" disabled>
                 <i class="icon icon-play" aria-hidden="true"></i>
               </button>
               <button class="icon-button" id="browser-next" type="button" aria-label="Next track" title="Next track" disabled>
@@ -130,8 +135,19 @@
             </button>
           </div>
           <div class="focus-actions">
-            <button class="focus-sessions" id="focus-sessions" type="button" aria-label="Edit focus sessions, 0 of 4 completed">0/4</button>
-            <input class="focus-sessions" id="session-input" type="text" maxlength="7" aria-label="Completed and target focus sessions" aria-describedby="duration-feedback" spellcheck="false" hidden>
+            <div class="session-stepper" id="session-stepper" role="group" aria-label="Focus sessions">
+              <button class="session-step" id="session-dec" type="button" aria-label="Decrease completed sessions" title="Decrease sessions">
+                <i class="icon icon-minus" aria-hidden="true"></i>
+              </button>
+              <button class="focus-sessions" id="focus-sessions" type="button" aria-label="Edit focus sessions, 0 of 4 completed" title="Click to edit target · Right-click to reset">0/4</button>
+              <input class="focus-sessions" id="session-input" type="text" maxlength="7" aria-label="Completed and target focus sessions" aria-describedby="duration-feedback" spellcheck="false" hidden>
+              <button class="session-step" id="session-inc" type="button" aria-label="Increase completed sessions" title="Increase sessions">
+                <i class="icon icon-plus" aria-hidden="true"></i>
+              </button>
+              <button class="session-step session-clear" id="session-clear" type="button" aria-label="Reset completed sessions to 0" title="Reset sessions" hidden>
+                <i class="icon icon-x" aria-hidden="true"></i>
+              </button>
+            </div>
             <button class="icon-button focus-reset" id="focus-reset" type="button" aria-label="Reset timer" title="Reset timer">
               <i class="icon icon-rotate-ccw" aria-hidden="true"></i>
             </button>

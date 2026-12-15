@@ -202,7 +202,6 @@ public static class IslandSurfaceWatcher {
         int quns = 0;
         bool hasQuns = SHQueryUserNotificationState(out quns) == 0;
         bool qunsExclusive = hasQuns && (quns == QUNS_RUNNING_D3D_FULL_SCREEN || quns == QUNS_PRESENTATION_MODE);
-        bool qunsBusy = hasQuns && (quns == QUNS_BUSY || qunsExclusive);
 
         IntPtr fg = GetForegroundWindow();
         if (fg == IntPtr.Zero) {
@@ -234,7 +233,7 @@ public static class IslandSurfaceWatcher {
 
         long style = GetWindowLongVal(fg, GWL_STYLE);
         bool hasStandardFrame = (style & WS_CAPTION) == WS_CAPTION && (style & WS_THICKFRAME) != 0;
-        if (IsZoomed(fg) && hasStandardFrame && !qunsBusy) {
+        if (IsZoomed(fg) && hasStandardFrame) {
             return false;
         }
 
@@ -325,11 +324,13 @@ public static class IslandSurfaceWatcher {
                         if (IsIconic(islandHwnd) || (allowVisibilityRestore && !IsWindowVisible(islandHwnd))) {
                             ShowWindow(islandHwnd, SW_SHOWNOACTIVATE);
                         }
+                        uint swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                        if (allowVisibilityRestore) swpFlags |= SWP_SHOWWINDOW;
                         SetWindowPos(
                             islandHwnd,
                             HWND_TOPMOST,
                             0, 0, 0, 0,
-                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+                            swpFlags
                         );
                         Console.WriteLine("restored");
                         Console.Out.Flush();
