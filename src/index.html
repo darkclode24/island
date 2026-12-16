@@ -46,7 +46,7 @@
             <button class="icon-button" id="previous-month" type="button" aria-label="Previous month">
               <i class="icon icon-chevron-left" aria-hidden="true"></i>
             </button>
-            <button class="calendar-month" id="calendar-month" type="button" aria-expanded="false" aria-controls="calendar-picker" title="Pick month &amp; year · Right-click for today"></button>
+            <button class="calendar-month" id="calendar-month" type="button" aria-expanded="false" aria-controls="calendar-picker"></button>
             <button class="icon-button" id="next-month" type="button" aria-label="Next month">
               <i class="icon icon-chevron-right" aria-hidden="true"></i>
             </button>
@@ -76,7 +76,7 @@
                   <p class="muted" id="browser-status"></p>
                 </div>
               </div>
-              <button class="media-source-switch" id="media-source-switch" type="button" hidden aria-label="Switch media source" title="Switch media source">
+              <button class="media-source-switch" id="media-source-switch" type="button" hidden aria-label="Switch media source">
                 <i class="icon icon-layers" aria-hidden="true"></i>
                 <span id="media-source-count"></span>
               </button>
@@ -97,13 +97,13 @@
               </div>
             </div>
             <div class="media-transport" role="group" aria-label="Track controls">
-              <button class="icon-button" id="browser-previous" type="button" aria-label="Previous track" title="Previous track" disabled>
+              <button class="icon-button" id="browser-previous" type="button" aria-label="Previous track" disabled>
                 <i class="icon icon-skip-back" aria-hidden="true"></i>
               </button>
-              <button class="icon-button primary-button media-play" id="browser-play" type="button" aria-label="Play media" title="Play media" disabled>
+              <button class="icon-button primary-button media-play" id="browser-play" type="button" aria-label="Play media" disabled>
                 <i class="icon icon-play" aria-hidden="true"></i>
               </button>
-              <button class="icon-button" id="browser-next" type="button" aria-label="Next track" title="Next track" disabled>
+              <button class="icon-button" id="browser-next" type="button" aria-label="Next track" disabled>
                 <i class="icon icon-skip-forward" aria-hidden="true"></i>
               </button>
             </div>
@@ -120,19 +120,19 @@
               <span id="focus-time" role="timer" aria-hidden="true">25:00</span>
             </button>
             <div class="focus-actions">
-              <div class="session-pill" id="session-pill" role="group" aria-label="Focus sessions" title="Hover to adjust target · Right-click to reset completed">
+              <div class="session-pill" id="session-pill" role="group" aria-label="Focus sessions">
                 <div class="session-pips" id="session-pips" aria-hidden="true"></div>
                 <div class="session-controls">
-                  <button class="session-step" id="session-dec" type="button" aria-label="Decrease session target" title="Decrease session target">
+                  <button class="session-step" id="session-dec" type="button" aria-label="Decrease session target">
                     <i class="icon icon-minus" aria-hidden="true"></i>
                   </button>
                   <span class="focus-sessions" id="focus-sessions" aria-live="polite">0/4</span>
-                  <button class="session-step" id="session-inc" type="button" aria-label="Increase session target" title="Increase session target">
+                  <button class="session-step" id="session-inc" type="button" aria-label="Increase session target">
                     <i class="icon icon-plus" aria-hidden="true"></i>
                   </button>
                 </div>
               </div>
-              <button class="icon-button focus-reset" id="focus-reset" type="button" aria-label="Reset timer" title="Reset timer" data-hidden="true">
+              <button class="icon-button focus-reset" id="focus-reset" type="button" aria-label="Reset timer" data-hidden="true">
                 <i class="icon icon-rotate-ccw" aria-hidden="true"></i>
               </button>
               <span class="muted focus-status" id="focus-status" role="status"></span>
@@ -209,7 +209,7 @@
           <form class="todo-form" id="todo-form">
             <label class="visually-hidden" for="todo-input">New task</label>
             <input id="todo-input" type="text" placeholder="Add a task" maxlength="180" required autocomplete="off">
-            <button class="icon-button primary-button" type="submit" aria-label="Add task" title="Add task" disabled>
+            <button class="icon-button primary-button" type="submit" aria-label="Add task" disabled>
               <i class="icon icon-plus" aria-hidden="true"></i>
             </button>
           </form>
@@ -221,16 +221,16 @@
       </div>
 
       <nav class="tabs" role="tablist" aria-label="Island tools">
-        <button id="tab-calendar" type="button" role="tab" aria-label="Calendar" title="Calendar" aria-controls="panel-calendar" aria-selected="true">
+        <button id="tab-calendar" type="button" role="tab" aria-label="Calendar" aria-controls="panel-calendar" aria-selected="true">
           <i class="icon icon-calendar-days" aria-hidden="true"></i>
         </button>
-        <button id="tab-media" type="button" role="tab" aria-label="Media" title="Media" aria-controls="panel-media" aria-selected="false" tabindex="-1">
+        <button id="tab-media" type="button" role="tab" aria-label="Media" aria-controls="panel-media" aria-selected="false" tabindex="-1">
           <i class="icon icon-music-2" aria-hidden="true"></i>
         </button>
-        <button id="tab-focus" type="button" role="tab" aria-label="Pomodoro" title="Pomodoro" aria-controls="panel-focus" aria-selected="false" tabindex="-1">
+        <button id="tab-focus" type="button" role="tab" aria-label="Pomodoro" aria-controls="panel-focus" aria-selected="false" tabindex="-1">
           <i class="icon icon-timer" aria-hidden="true"></i>
         </button>
-        <button id="tab-todo" type="button" role="tab" aria-label="To-do" title="To-do" aria-controls="panel-todo" aria-selected="false" tabindex="-1">
+        <button id="tab-todo" type="button" role="tab" aria-label="To-do" aria-controls="panel-todo" aria-selected="false" tabindex="-1">
           <i class="icon icon-list-todo" aria-hidden="true"></i>
         </button>
       </nav>
@@ -245,7 +245,7 @@
           <form class="todo-form" id="event-form">
             <label class="visually-hidden" for="event-input">New event</label>
             <div class="event-field" id="event-field">
-              <button class="event-time-pill" id="event-time-pill" type="button" hidden aria-label="Edit event time" title="Click to edit time"></button>
+              <button class="event-time-pill" id="event-time-pill" type="button" hidden aria-label="Edit event time"></button>
               <span class="event-time-sep" id="event-time-sep" hidden aria-hidden="true"></span>
               <input id="event-input" type="text" placeholder="Add event..." maxlength="180" required autocomplete="off">
             </div>

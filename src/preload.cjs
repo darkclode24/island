@@ -2,7 +2,6 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('islandWindow', {
   fixedBounds: process.platform === 'win32' || process.platform === 'darwin',
-  nativeAlarm: process.platform === 'win32',
   setExpanded: (value, compactWidth) => ipcRenderer.invoke('island:set-expanded', value, compactWidth),
   setPointerRegion: (region) => ipcRenderer.send('island:pointer-region', region),
   onPointerZone: (callback) => {

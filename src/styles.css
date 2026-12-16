@@ -1035,18 +1035,6 @@ body[data-companion="left"] .monthly-surface {
 .media-transport .icon-button:enabled:active { scale: .9; }
 .media-play .icon-play { translate: 1px 0; }
 
-@media (prefers-reduced-motion: reduce) {
-  .island[data-expanded="true"][data-panel="panel-media"] .browser-player[data-playing="true"] .media-wave span,
-  .island[data-expanded="false"] .compact-now-playing[data-playing="true"] .mini-wave span {
-    animation-duration: 2200ms;
-  }
-  .island[data-expanded="false"] #compact-tasks[data-active] .task-matrix span {
-    animation: none;
-    opacity: 0.72;
-    transform: scale(1);
-  }
-}
-
 .primary-button {
   border: 0;
   background: #f2f2f2;
@@ -1947,5 +1935,10 @@ body[data-companion="left"] .monthly-surface {
   .island[data-expanded="true"][data-panel="panel-media"] .browser-player[data-playing="true"] .media-wave span,
   .island[data-expanded="false"] .compact-now-playing[data-playing="true"] .mini-wave span {
     animation: media-wave 2200ms ease-in-out var(--offset) infinite !important;
+  }
+
+  #compact-tasks[data-active] .task-matrix span {
+    opacity: 0.72;
+    transform: scale(1);
   }
 }

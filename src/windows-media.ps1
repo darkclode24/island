@@ -474,13 +474,11 @@ while ($null -ne ($request = [Console]::ReadLine())) {
         try { $rawSessions = @($manager.GetSessions()) } catch {}
 
         $needAudioSessions = ($rawSessions.Count -gt 1) -or $wantAudioLevel
-        $audioSnap = [IslandAudioProbe]::Sample($needAudioSessions)
+        $audioSnap = if ($needAudioSessions) { [IslandAudioProbe]::Sample($true) } else { $null }
 
         $sourceCounts = @{}
         $candidates = New-Object System.Collections.Generic.List[object]
-        $idx = 0
         foreach ($session in $rawSessions) {
-            $idx++
             try {
                 $source = $session.SourceAppUserModelId
                 $appInfo = Resolve-AppInfo $source
@@ -755,7 +753,8 @@ while ($null -ne ($request = [Console]::ReadLine())) {
         # Live audio level (only quantized & emitted when expanded Media tab is active and playing).
         $audioLevel = $null
         if ($wantAudioLevel -and $selected.IsPlaying) {
-            $rawPeak = if ($selected.AudioPeak -gt 0.0005) { $selected.AudioPeak } else { [double]$audioSnap.MasterPeak }
+            $masterPeak = if ($audioSnap) { [double]$audioSnap.MasterPeak } else { 0.0 }
+            $rawPeak = if ($selected.AudioPeak -gt 0.0005) { $selected.AudioPeak } else { $masterPeak }
             # Perceptual compression so quiet/normal listening levels still produce lively bar motion.
             $scaled = if ($rawPeak -gt 0.0005) { [Math]::Min(1.0, [Math]::Pow($rawPeak, 0.45) * 1.12) } else { 0.0 }
             $audioLevel = [Math]::Round($scaled, 2)
@@ -783,14 +782,20 @@ while ($null -ne ($request = [Console]::ReadLine())) {
         $audioChanged = ($null -ne $audioLevel) -and ([Math]::Abs($audioLevel - $lastAudioSent) -ge 0.04)
 
         if ($sendArtworkField -or $baseResponse -cne $lastResponse -or $audioChanged) {
-            if ($sendArtworkField) { $state['artwork'] = $artworkPayload }
+            $stateModified = $false
+            if ($sendArtworkField) {
+                $state['artwork'] = $artworkPayload
+                $stateModified = $true
+            }
             if ($null -ne $audioLevel) {
                 $state['audioLevel'] = $audioLevel
                 $lastAudioSent = $audioLevel
+                $stateModified = $true
             } elseif (!$selected.IsPlaying) {
                 $lastAudioSent = -1.0
             }
-            [Console]::WriteLine(($state | ConvertTo-Json -Compress -Depth 5))
+            $outJson = if ($stateModified) { $state | ConvertTo-Json -Compress -Depth 5 } else { $baseResponse }
+            [Console]::WriteLine($outJson)
             $lastResponse = $baseResponse
         } else {
             [Console]::WriteLine()

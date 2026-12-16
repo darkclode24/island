@@ -66,7 +66,6 @@ let alarmWavPath;
 let silentWarmWavPath;
 let activeAlarmProcess;
 let lastNativeAlarmAt = 0;
-let lastAudioWarmedAt = 0;
 let alarmFallbackTimer;
 let alarmWaveTimer;
 let playingHiddenWave = false;
@@ -183,9 +182,7 @@ function ensureSilentWarmWav() {
 function warmAudioEndpoint() {
   if (!onWindows) return false;
   try {
-    const ok = surfaceWatcher?.warmChime?.(ensureSilentWarmWav());
-    if (ok) lastAudioWarmedAt = Date.now();
-    return Boolean(ok);
+    return Boolean(surfaceWatcher?.warmChime?.(ensureSilentWarmWav()));
   } catch {
     return false;
   }
@@ -196,7 +193,6 @@ function playNativeAlarm() {
   const now = Date.now();
   if (now - lastNativeAlarmAt < 2500) return true;
   lastNativeAlarmAt = now;
-  lastAudioWarmedAt = now;
   try {
     const wav = ensureAlarmWav();
     // Use the already-warm C# surface helper for zero-latency (<5 ms) playback in sync with the light.
@@ -674,7 +670,9 @@ function syncIslandVisibility() {
     clearTimeout(hideTimer);
     hideTimer = setTimeout(finishHide, 190);
   } else {
-    island.webContents.send('island:browser-media', browserMedia);
+    if (island && !island.isDestroyed() && !island.webContents.isDestroyed() && !island.webContents.isLoadingMainFrame()) {
+      island.webContents.send('island:browser-media', browserMedia);
+    }
     ensureIslandVisible();
   }
 }
@@ -886,6 +884,8 @@ function createIsland() {
     pomodoroWakeTimer = undefined;
     clearTimeout(pomodoroWarmTimer);
     pomodoroWarmTimer = undefined;
+    clearTimeout(alarmFallbackTimer);
+    alarmFallbackTimer = undefined;
     scheduledTimerEndsAt = null;
     stopHiddenCompletionWave();
     surfaceWatcher?.stop();
@@ -1278,7 +1278,7 @@ if (!app.requestSingleInstanceLock()) {
       browserMedia = sameTrack && !hasArtworkField
         ? { ...session, artwork: browserMedia.artwork }
         : session;
-      if (!isHidden() && island && !island.webContents.isLoadingMainFrame()) {
+      if (!isHidden() && island && !island.isDestroyed() && !island.webContents.isDestroyed() && !island.webContents.isLoadingMainFrame()) {
         island.webContents.send('island:browser-media', session);
       }
     });
@@ -1305,6 +1305,8 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('before-quit', () => {
     quitting = true;
+    clearTimeout(alarmFallbackTimer);
+    alarmFallbackTimer = undefined;
     globalShortcut.unregisterAll();
     tray?.destroy();
     mediaWatcher?.stop();

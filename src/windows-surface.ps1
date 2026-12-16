@@ -406,13 +406,6 @@ public static class IslandSurfaceWatcher {
 
         while (IsWindow(islandHwnd) && Volatile.Read(ref stdinClosed) == 0) {
             long now = clock.ElapsedMilliseconds;
-            bool pointerBusy = IsPointerActionActive();
-            if (pointerBusy != lastPointerBusy) {
-                lastPointerBusy = pointerBusy;
-                Console.WriteLine(pointerBusy ? "pointer-busy:1" : "pointer-busy:0");
-                Console.Out.Flush();
-            }
-
             if (now - lastSurfaceCheckAt >= 150) {
                 lastSurfaceCheckAt = now;
                 bool fullscreen = IsFullscreenOnMonitor(islandHwnd, islandPid);
@@ -447,7 +440,23 @@ public static class IslandSurfaceWatcher {
                 }
             }
 
-            Thread.Sleep(16);
+            bool idlePolling = lastFullscreen || Volatile.Read(ref userHidden) != 0;
+            if (idlePolling) {
+                if (lastPointerBusy) {
+                    lastPointerBusy = false;
+                    Console.WriteLine("pointer-busy:0");
+                    Console.Out.Flush();
+                }
+                Thread.Sleep(150);
+            } else {
+                bool pointerBusy = IsPointerActionActive();
+                if (pointerBusy != lastPointerBusy) {
+                    lastPointerBusy = pointerBusy;
+                    Console.WriteLine(pointerBusy ? "pointer-busy:1" : "pointer-busy:0");
+                    Console.Out.Flush();
+                }
+                Thread.Sleep(16);
+            }
         }
     }
 }

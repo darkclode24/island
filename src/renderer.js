@@ -716,7 +716,6 @@ function renderPlayback(animateIcon = false) {
   const label = playing ? 'Pause media' : 'Play media';
   if (browserPlay.getAttribute('aria-label') !== label) {
     browserPlay.setAttribute('aria-label', label);
-    browserPlay.title = label;
     const icon = browserPlay.firstElementChild;
     icon.className = `icon icon-${playing ? 'pause' : 'play'}`;
     if (animateIcon && !reducedMotion.matches) {
@@ -805,13 +804,11 @@ window.islandWindow.onBrowserMedia((session) => {
     const title = session.title || `${session.browser || 'Media'} playback`;
     if (browserTitle.textContent !== title) {
       browserTitle.textContent = title;
-      browserTitle.title = title;
       compactBrowserTitle.textContent = title;
     }
     const status = [session.artist, session.browser].filter(Boolean).join(' · ');
     if (browserStatus.textContent !== status) {
       browserStatus.textContent = status;
-      browserStatus.title = status;
     }
     const artIconClass = session.kind === 'video' ? 'icon icon-video' : 'icon icon-music-2';
     if (browserArtIcon && browserArtIcon.className !== artIconClass) {
@@ -825,7 +822,6 @@ window.islandWindow.onBrowserMedia((session) => {
       const nextSource = sources[(activeIdx + 1) % sources.length];
       mediaSourceCount.textContent = `${activeIdx + 1}/${sources.length}`;
       const switchLabel = `Switch to ${nextSource?.name || 'next source'} (${sources.length} active sources)`;
-      mediaSourceSwitch.title = switchLabel;
       mediaSourceSwitch.setAttribute('aria-label', switchLabel);
     }
     if (typeof session.audioLevel === 'number' && Number.isFinite(session.audioLevel)) {
@@ -859,7 +855,6 @@ function readSaved(key) {
 
 function makeEditable(label, value, name, commit) {
   label.classList.add('editable');
-  label.title = 'Double-click or press F2 to edit';
   label.tabIndex = 0;
   const edit = () => {
     if (label.hidden) return;
@@ -1144,7 +1139,6 @@ function createMonthlyRow({ date, index, time, title, done }, added) {
   const label = document.createElement('span');
   label.className = 'monthly-title';
   label.textContent = title;
-  label.title = 'Double-click or press F2 to edit event';
   label.tabIndex = 0;
   label.addEventListener('dblclick', () => openEventPopup(date, index));
   label.addEventListener('keydown', (event) => {
@@ -1161,7 +1155,6 @@ function createMonthlyRow({ date, index, time, title, done }, added) {
   toggleDone.className = 'monthly-action';
   toggleDone.type = 'button';
   toggleDone.setAttribute('aria-label', done ? `Restore ${title}` : `Mark ${title} done`);
-  toggleDone.title = done ? 'Restore event' : 'Mark done';
   const doneIcon = document.createElement('i');
   doneIcon.className = `icon ${done ? 'icon-rotate-ccw' : 'icon-check'}`;
   doneIcon.setAttribute('aria-hidden', 'true');
@@ -1172,7 +1165,6 @@ function createMonthlyRow({ date, index, time, title, done }, added) {
   remove.className = 'monthly-action';
   remove.type = 'button';
   remove.setAttribute('aria-label', `Delete ${title}`);
-  remove.title = 'Delete event';
   const removeIcon = document.createElement('i');
   removeIcon.className = 'icon icon-trash-2';
   removeIcon.setAttribute('aria-hidden', 'true');
@@ -1592,6 +1584,7 @@ const sessionInc = byId('session-inc');
 const focusStatus = byId('focus-status');
 const focusReset = byId('focus-reset');
 const compactFocus = byId('compact-focus');
+const compactFocusIcon = compactFocus.querySelector('i');
 const compactFocusText = compactFocus.querySelector('span');
 const modeButtons = [...document.querySelectorAll('.focus-mode-switch [data-mode]')];
 let toneContext;
@@ -1642,7 +1635,7 @@ function createDialTicks(container, count, radius, majorLen, minorLen) {
     line.setAttribute('x2', (DIAL_CX + Math.cos(angle) * r2).toFixed(2));
     line.setAttribute('y2', (DIAL_CY + Math.sin(angle) * r2).toFixed(2));
     container.appendChild(line);
-    ticks.push({ el: line, frac: i / count, isMajor });
+    ticks.push({ el: line, frac: i / count, isMajor, lastStroke: '' });
   }
   return ticks;
 }
@@ -2074,6 +2067,8 @@ function pulseIslandBorder() {
 function settleTimer(skipBell = false) {
   const remainingMs = remainingTime();
   if (timer.endsAt !== null && remainingMs === 0) {
+    clearTimeout(timerTimeout);
+    timerTimeout = undefined;
     timer = { ...timer, remainingMs: 0, endsAt: null };
     if (timer.mode === 'focus') completedSessions = completedSessions === sessionTarget ? 1 : completedSessions + 1;
     saveTimer();
@@ -2085,9 +2080,14 @@ function settleTimer(skipBell = false) {
   return remainingMs;
 }
 
+const dialArcDash = new WeakMap();
+
 function setDialArc(circleEl, circumference, fraction) {
   const f = Math.max(0, Math.min(1, fraction));
-  circleEl.style.strokeDasharray = `${circumference}`;
+  if (dialArcDash.get(circleEl) !== circumference) {
+    dialArcDash.set(circleEl, circumference);
+    circleEl.style.strokeDasharray = `${circumference}`;
+  }
   circleEl.style.strokeDashoffset = `${circumference * (1 - f)}`;
 }
 
@@ -2103,20 +2103,25 @@ function setDialTip(tipEl, glowEl, radius, fraction) {
 
 function updateDialTicks(ticks, activeFrac, isActive) {
   for (const t of ticks) {
+    let stroke;
     if (!isActive) {
-      t.el.style.stroke = t.isMajor ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.055)';
-      continue;
+      stroke = t.isMajor ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.055)';
+    } else {
+      let d = Math.abs(t.frac - activeFrac);
+      if (d > 0.5) d = 1 - d;
+      const prox = Math.max(0, 1 - d / 0.12);
+      const base = t.isMajor ? 0.22 : 0.09;
+      const alpha = base + prox * (t.isMajor ? 0.55 : 0.30);
+      stroke = `rgba(255,255,255,${alpha.toFixed(3)})`;
     }
-    let d = Math.abs(t.frac - activeFrac);
-    if (d > 0.5) d = 1 - d;
-    const prox = Math.max(0, 1 - d / 0.12);
-    const base = t.isMajor ? 0.22 : 0.09;
-    const alpha = base + prox * (t.isMajor ? 0.55 : 0.30);
-    t.el.style.stroke = `rgba(255,255,255,${alpha.toFixed(3)})`;
+    if (stroke !== t.lastStroke) {
+      t.lastStroke = stroke;
+      t.el.style.stroke = stroke;
+    }
   }
 }
 
-function renderDialVisuals(remainingMs) {
+function renderDialVisuals() {
   const running = timer.endsAt !== null;
   if (focusView === 'setup') {
     const focusLap2 = dispFocusMin > 60.05;
@@ -2163,7 +2168,7 @@ function tickDialLoop(now) {
     dispFocusMin = targetFocusMin;
     dispBreakMin = targetBreakMin;
     dispTimerFrac = targetTimerFrac;
-    renderDialVisuals(remainingMs);
+    renderDialVisuals();
     if (running) {
       dialFrame = requestAnimationFrame(tickDialLoop);
     }
@@ -2184,7 +2189,7 @@ function tickDialLoop(now) {
     dispTimerFrac += (targetTimerFrac - dispTimerFrac) * kTimer;
   }
 
-  renderDialVisuals(remainingMs);
+  renderDialVisuals();
 
   const needsMoreFrames = dialDragging
     || (focusView === 'setup' && (Math.abs(targetFocusMin - dispFocusMin) > 0.02 || Math.abs(targetBreakMin - dispBreakMin) > 0.02))
@@ -2206,7 +2211,12 @@ function ensureDialLoop() {
   }
 }
 
+let lastSessionPipsSig = '';
+
 function renderSessionPips(running) {
+  const sig = `${sessionTarget}|${completedSessions}|${running}|${timer.mode}`;
+  if (sig === lastSessionPipsSig) return;
+  lastSessionPipsSig = sig;
   sessionPipsEl.innerHTML = '';
   let restWidth = 54;
   if (sessionTarget <= 6) {
@@ -2254,14 +2264,17 @@ function syncSetupUI() {
 
 function scheduleTimerTick(remainingMs) {
   clearTimeout(timerTimeout);
+  timerTimeout = undefined;
   const focusVisible = isFocusPanelVisible();
   if (focusVisible) ensureDialLoop();
   else stopDialLoop();
   if (timer.endsAt === null) return;
   // No visible countdown needs a tick while another tab or fullscreen app is open.
   const countdownVisible = focusVisible || (islandVisible && !wantsExpanded);
-  const delay = countdownVisible ? (remainingMs % 1000 || 1000) : remainingMs;
-  timerTimeout = setTimeout(updateTimer, delay + 8);
+  const delay = !islandVisible && desktopWindow?.scheduleTimer
+    ? remainingMs + 1200
+    : (countdownVisible ? (remainingMs % 1000 || 1000) : remainingMs) + 8;
+  timerTimeout = setTimeout(updateTimer, delay);
 }
 
 function updateTimer(skipBell = false) {
@@ -2289,6 +2302,7 @@ function updateTimer(skipBell = false) {
   if (focusRingButton.getAttribute('aria-label') !== label) {
     focusRingButton.setAttribute('aria-label', label);
   }
+  focusRingButton.disabled = focusView === 'setup';
   focusReset.dataset.hidden = String(isIdle);
   focusReset.disabled = isIdle;
 
@@ -2299,12 +2313,11 @@ function updateTimer(skipBell = false) {
   sessionDec.disabled = sessionTarget <= 1;
   sessionInc.disabled = sessionTarget >= 12;
   renderSessionPips(running);
-  syncSetupUI();
+  if (focusView === 'setup') syncSetupUI();
 
   const status = complete ? `${timer.mode === 'focus' ? 'Focus' : 'Break'} complete` : '';
   if (focusStatus.textContent !== status) focusStatus.textContent = status;
 
-  const compactFocusIcon = compactFocus.querySelector('i');
   const hideCompact = isIdle;
   const paused = !running && !complete && !hideCompact;
   const pauseChanged = compactFocus.hasAttribute('data-paused') !== paused;
@@ -2342,7 +2355,7 @@ function updateTimer(skipBell = false) {
   if (focusView === 'timer' && !isFocusPanelVisible()) {
     dispTimerFrac = duration > 0 ? remainingMs / duration : 0;
   }
-  renderDialVisuals(remainingMs);
+  if (isFocusPanelVisible()) renderDialVisuals();
   scheduleTimerTick(remainingMs);
 }
 
@@ -2478,9 +2491,9 @@ focusRing.addEventListener('pointerdown', (event) => {
   dialLastAngle = angle;
 
   if (dialDragRing === 'focus') {
-    const clickMin = (angle / (Math.PI * 2)) * 60;
-    dialRawMinutes = draftFocusMinutes > 60 ? Math.min(120, 60 + clickMin) : Math.max(1, clickMin);
     const snap = event.shiftKey ? 1 : 5;
+    const clickMin = (angle / (Math.PI * 2)) * 60;
+    dialRawMinutes = draftFocusMinutes > 60 ? Math.min(120, 60 + clickMin) : Math.max(snap, clickMin);
     const next = Math.max(snap, Math.min(120, Math.round(dialRawMinutes / snap) * snap));
     targetFocusMin = magneticDialValue(dialRawMinutes, snap);
     if (next !== draftFocusMinutes) {
@@ -2611,6 +2624,7 @@ focusReset.addEventListener('click', (event) => {
 
 document.addEventListener('keydown', (event) => {
   if (focusView !== 'setup' || !isFocusPanelVisible() || event.isComposing) return;
+  if (event.target?.closest?.('button, input, textarea')) return;
   if (event.key === 'Enter') {
     event.preventDefault();
     if (setupStep === 'focus') {
@@ -2682,7 +2696,6 @@ function updateTodoCount() {
   todoCount.hidden = !undoButton.hidden;
   focusTask.hidden = !activeTask;
   focusTask.querySelector('span').textContent = activeTask?.text ?? '';
-  focusTask.title = activeTask?.text ?? '';
   todoEmpty.textContent = showDoneTasks ? 'No completed tasks' : 'No tasks in progress';
   todoEmpty.hidden = count > 0;
   if (activeTask) {
@@ -2718,7 +2731,6 @@ function syncActiveTaskRows() {
     if (pin && task) {
       pin.setAttribute('aria-pressed', String(isActive));
       pin.setAttribute('aria-label', isActive ? `Unpin ${task.text} from Island` : `Show ${task.text} on Island`);
-      pin.title = isActive ? 'Stop showing on Island' : 'Show on Island';
     }
   });
 }
@@ -2882,7 +2894,6 @@ function taskItem(task) {
     const isActive = Boolean(task.active);
     pin.setAttribute('aria-pressed', String(isActive));
     pin.setAttribute('aria-label', isActive ? `Unpin ${task.text} from Island` : `Show ${task.text} on Island`);
-    pin.title = isActive ? 'Stop showing on Island' : 'Show on Island';
     const pinIcon = document.createElement('i');
     pinIcon.className = 'icon icon-pin';
     pinIcon.setAttribute('aria-hidden', 'true');
@@ -2898,7 +2909,6 @@ function taskItem(task) {
   remove.type = 'button';
   remove.className = 'icon-button';
   remove.setAttribute('aria-label', `Remove ${task.text}`);
-  remove.title = 'Remove task';
   const icon = document.createElement('i');
   icon.className = 'icon icon-x';
   icon.setAttribute('aria-hidden', 'true');
