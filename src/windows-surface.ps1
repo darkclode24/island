@@ -33,6 +33,13 @@ public static class IslandSurfaceWatcher {
     private const int QUNS_RUNNING_D3D_FULL_SCREEN = 3;
     private const int QUNS_PRESENTATION_MODE = 4;
 
+    private const int VK_LBUTTON = 0x01;
+    private const int VK_RBUTTON = 0x02;
+    private const int VK_MBUTTON = 0x04;
+    private const int VK_XBUTTON1 = 0x05;
+    private const int VK_XBUTTON2 = 0x06;
+    private const uint GUI_INMOVESIZE = 0x00000002;
+
     private static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
     private static readonly IntPtr DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = new IntPtr(-4);
 
@@ -86,6 +93,19 @@ public static class IslandSurfaceWatcher {
         public RECT rcMonitor;
         public RECT rcWork;
         public uint dwFlags;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    public struct GUITHREADINFO {
+        public int cbSize;
+        public uint flags;
+        public IntPtr hwndActive;
+        public IntPtr hwndFocus;
+        public IntPtr hwndCapture;
+        public IntPtr hwndMenuOwner;
+        public IntPtr hwndMoveSize;
+        public IntPtr hwndCaret;
+        public RECT rcCaret;
     }
 
     [DllImport("user32.dll")]
@@ -156,6 +176,30 @@ public static class IslandSurfaceWatcher {
 
     [DllImport("shell32.dll")]
     private static extern int SHQueryUserNotificationState(out int pquns);
+
+    [DllImport("user32.dll")]
+    private static extern short GetAsyncKeyState(int vKey);
+
+    [DllImport("user32.dll")]
+    private static extern bool GetGUIThreadInfo(uint idThread, ref GUITHREADINFO lpgui);
+
+    private static bool IsPointerActionActive() {
+        if ((GetAsyncKeyState(VK_LBUTTON) & 0x8000) != 0
+            || (GetAsyncKeyState(VK_RBUTTON) & 0x8000) != 0
+            || (GetAsyncKeyState(VK_MBUTTON) & 0x8000) != 0
+            || (GetAsyncKeyState(VK_XBUTTON1) & 0x8000) != 0
+            || (GetAsyncKeyState(VK_XBUTTON2) & 0x8000) != 0) {
+            return true;
+        }
+        GUITHREADINFO gti = new GUITHREADINFO();
+        gti.cbSize = Marshal.SizeOf(typeof(GUITHREADINFO));
+        if (GetGUIThreadInfo(0, ref gti)) {
+            if ((gti.flags & GUI_INMOVESIZE) != 0 || gti.hwndMoveSize != IntPtr.Zero) {
+                return true;
+            }
+        }
+        return false;
+    }
 
     private static long GetWindowLongVal(IntPtr hWnd, int nIndex) {
         if (IntPtr.Size == 8) return GetWindowLongPtr64(hWnd, nIndex).ToInt64();
@@ -282,10 +326,34 @@ public static class IslandSurfaceWatcher {
         IntPtr islandHwnd = new IntPtr(hwndValue);
         Stopwatch clock = Stopwatch.StartNew();
         bool lastFullscreen = false;
+        bool lastPointerBusy = false;
+        long lastSurfaceCheckAt = -150;
         long fullscreenClearedAt = -1;
         long lastRestoreAt = -1;
         int userHidden = initialUserHidden ? 1 : 0;
         int stdinClosed = 0;
+        string cachedChimePath = null;
+        System.IO.MemoryStream cachedChimeStream = null;
+        System.Media.SoundPlayer cachedChimePlayer = null;
+        string cachedWarmPath = null;
+        System.IO.MemoryStream cachedWarmStream = null;
+        System.Media.SoundPlayer cachedWarmPlayer = null;
+
+        Action<string> ensureChimeLoaded = (wavPath) => {
+            if (string.IsNullOrEmpty(wavPath) || !System.IO.File.Exists(wavPath)) return;
+            if (cachedChimePlayer != null && string.Equals(cachedChimePath, wavPath, StringComparison.OrdinalIgnoreCase)) return;
+            try {
+                byte[] bytes = System.IO.File.ReadAllBytes(wavPath);
+                var ms = new System.IO.MemoryStream(bytes, false);
+                var sp = new System.Media.SoundPlayer(ms);
+                sp.Load();
+                if (cachedChimePlayer != null) { try { cachedChimePlayer.Dispose(); } catch {} }
+                if (cachedChimeStream != null) { try { cachedChimeStream.Dispose(); } catch {} }
+                cachedChimePath = wavPath;
+                cachedChimeStream = ms;
+                cachedChimePlayer = sp;
+            } catch {}
+        };
 
         Thread reader = new Thread(() => {
             try {
@@ -295,6 +363,34 @@ public static class IslandSurfaceWatcher {
                         Interlocked.Exchange(ref userHidden, 1);
                     } else if (cmd == "hidden:0") {
                         Interlocked.Exchange(ref userHidden, 0);
+                    } else if (cmd.StartsWith("preload-chime:", StringComparison.Ordinal)) {
+                        ensureChimeLoaded(cmd.Substring(14).Trim());
+                    } else if (cmd.StartsWith("warm-chime:", StringComparison.Ordinal)) {
+                        string warmPath = cmd.Substring(11).Trim();
+                        if (warmPath.Length > 0 && System.IO.File.Exists(warmPath)) {
+                            try {
+                                if (cachedWarmPlayer == null || !string.Equals(cachedWarmPath, warmPath, StringComparison.OrdinalIgnoreCase)) {
+                                    byte[] bytes = System.IO.File.ReadAllBytes(warmPath);
+                                    var ms = new System.IO.MemoryStream(bytes, false);
+                                    var sp = new System.Media.SoundPlayer(ms);
+                                    sp.Load();
+                                    cachedWarmPath = warmPath;
+                                    cachedWarmStream = ms;
+                                    cachedWarmPlayer = sp;
+                                }
+                                if (cachedWarmStream != null) cachedWarmStream.Position = 0;
+                                cachedWarmPlayer.Play();
+                            } catch {}
+                        }
+                    } else if (cmd.StartsWith("chime:", StringComparison.Ordinal)) {
+                        string wavPath = cmd.Substring(6).Trim();
+                        ensureChimeLoaded(wavPath);
+                        if (cachedChimePlayer != null) {
+                            try {
+                                if (cachedChimeStream != null) cachedChimeStream.Position = 0;
+                                cachedChimePlayer.Play();
+                            } catch {}
+                        }
                     }
                 }
             } catch {
@@ -305,40 +401,53 @@ public static class IslandSurfaceWatcher {
         reader.IsBackground = true;
         reader.Start();
 
+        Console.WriteLine("ready");
+        Console.Out.Flush();
+
         while (IsWindow(islandHwnd) && Volatile.Read(ref stdinClosed) == 0) {
             long now = clock.ElapsedMilliseconds;
-            bool fullscreen = IsFullscreenOnMonitor(islandHwnd, islandPid);
-
-            if (fullscreen != lastFullscreen) {
-                lastFullscreen = fullscreen;
-                if (!fullscreen) fullscreenClearedAt = now;
-                Console.WriteLine(fullscreen ? "fullscreen:1" : "fullscreen:0");
+            bool pointerBusy = IsPointerActionActive();
+            if (pointerBusy != lastPointerBusy) {
+                lastPointerBusy = pointerBusy;
+                Console.WriteLine(pointerBusy ? "pointer-busy:1" : "pointer-busy:0");
                 Console.Out.Flush();
             }
 
-            if (!fullscreen && Volatile.Read(ref userHidden) == 0) {
-                bool allowVisibilityRestore = fullscreenClearedAt < 0 || (now - fullscreenClearedAt) > 350;
-                if (NeedsTopmostRestore(islandHwnd, allowVisibilityRestore)) {
-                    if (lastRestoreAt < 0 || (now - lastRestoreAt) > 250) {
-                        lastRestoreAt = now;
-                        if (IsIconic(islandHwnd) || (allowVisibilityRestore && !IsWindowVisible(islandHwnd))) {
-                            ShowWindow(islandHwnd, SW_SHOWNOACTIVATE);
+            if (now - lastSurfaceCheckAt >= 150) {
+                lastSurfaceCheckAt = now;
+                bool fullscreen = IsFullscreenOnMonitor(islandHwnd, islandPid);
+
+                if (fullscreen != lastFullscreen) {
+                    lastFullscreen = fullscreen;
+                    if (!fullscreen) fullscreenClearedAt = now;
+                    Console.WriteLine(fullscreen ? "fullscreen:1" : "fullscreen:0");
+                    Console.Out.Flush();
+                }
+
+                if (!fullscreen && Volatile.Read(ref userHidden) == 0) {
+                    bool allowVisibilityRestore = fullscreenClearedAt < 0 || (now - fullscreenClearedAt) > 350;
+                    if (NeedsTopmostRestore(islandHwnd, allowVisibilityRestore)) {
+                        if (lastRestoreAt < 0 || (now - lastRestoreAt) > 250) {
+                            lastRestoreAt = now;
+                            if (IsIconic(islandHwnd) || (allowVisibilityRestore && !IsWindowVisible(islandHwnd))) {
+                                ShowWindow(islandHwnd, SW_SHOWNOACTIVATE);
+                            }
+                            uint swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                            if (allowVisibilityRestore) swpFlags |= SWP_SHOWWINDOW;
+                            SetWindowPos(
+                                islandHwnd,
+                                HWND_TOPMOST,
+                                0, 0, 0, 0,
+                                swpFlags
+                            );
+                            Console.WriteLine("restored");
+                            Console.Out.Flush();
                         }
-                        uint swpFlags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                        if (allowVisibilityRestore) swpFlags |= SWP_SHOWWINDOW;
-                        SetWindowPos(
-                            islandHwnd,
-                            HWND_TOPMOST,
-                            0, 0, 0, 0,
-                            swpFlags
-                        );
-                        Console.WriteLine("restored");
-                        Console.Out.Flush();
                     }
                 }
             }
 
-            Thread.Sleep(150);
+            Thread.Sleep(16);
         }
     }
 }

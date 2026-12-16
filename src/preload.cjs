@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('islandWindow', {
   fixedBounds: process.platform === 'win32' || process.platform === 'darwin',
+  nativeAlarm: process.platform === 'win32',
   setExpanded: (value, compactWidth) => ipcRenderer.invoke('island:set-expanded', value, compactWidth),
   setPointerRegion: (region) => ipcRenderer.send('island:pointer-region', region),
   onPointerZone: (callback) => {
@@ -28,9 +29,16 @@ contextBridge.exposeInMainWorld('islandWindow', {
   startDrag: () => ipcRenderer.send('island:drag-start'),
   moveDrag: () => ipcRenderer.send('island:drag-move'),
   endDrag: () => ipcRenderer.send('island:drag-end'),
+  onSnapped: (callback) => {
+    ipcRenderer.on('island:snapped', (_event, edge) => callback(edge));
+  },
   scheduleTimer: (endsAt) => ipcRenderer.send('island:timer-schedule', endsAt),
   onTimerFire: (callback) => {
-    ipcRenderer.on('island:timer-fire', () => callback());
+    ipcRenderer.on('island:timer-fire', (_event, info) => callback(info));
+  },
+  onCompletionWave: (callback) => {
+    ipcRenderer.on('island:completion-wave', (_event, info) => callback(info));
   },
   playSystemAlarm: () => ipcRenderer.send('island:play-alarm'),
+  ackAlarmPlayed: () => ipcRenderer.send('island:alarm-ack'),
 });

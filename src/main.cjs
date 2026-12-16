@@ -8,7 +8,12 @@ const { watchWindowsSurface } = require('./windows-surface.cjs');
 const onWindows = process.platform === 'win32';
 const fixedBounds = onWindows || process.platform === 'darwin';
 const iconPath = path.join(__dirname, 'icon.ico');
-const hoverGrace = 20;
+const hoverGrace = 44;
+const centerPullRadius = 96;
+const centerEngageRadius = 42;
+const centerReleaseRadius = 60;
+const centerSnapThreshold = 60;
+const pointerBusyCooldownMs = 150;
 const defaultShortcut = 'Alt+Shift+I';
 const validTopOffsets = new Set([0, 6, 12, 20]);
 const validHorizontalPositions = new Set(['left', 'center', 'right', 'custom']);
@@ -21,7 +26,7 @@ const defaultSettings = {
 };
 const windowSizes = {
   compact: { width: 208, height: 48 },
-  expanded: { width: 824, height: 332 },
+  expanded: { width: 824, height: 408 },
 };
 
 let island;
@@ -49,48 +54,68 @@ let pointerOrigin;
 let shrinkHold;
 let insideVisual = false;
 let insideZone = false;
+let pointerActionActive = false;
+let pointerActionEndedAt = 0;
 let dragState = null;
+let snapAnimationTimer;
 let lastLayoutSig = '';
 let pomodoroWakeTimer;
+let pomodoroWarmTimer;
+let scheduledTimerEndsAt = null;
 let alarmWavPath;
+let silentWarmWavPath;
 let activeAlarmProcess;
+let lastNativeAlarmAt = 0;
+let lastAudioWarmedAt = 0;
+let alarmFallbackTimer;
+let alarmWaveTimer;
+let playingHiddenWave = false;
 
 function ensureAlarmWav() {
   if (alarmWavPath && fs.existsSync(alarmWavPath)) return alarmWavPath;
-  const target = path.join(app.getPath('temp'), 'island-pomodoro-chime-v1.wav');
+  const target = path.join(app.getPath('temp'), 'island-pomodoro-chime-v4.wav');
   if (fs.existsSync(target)) {
     alarmWavPath = target;
     return alarmWavPath;
   }
   const sampleRate = 22050;
-  const totalSec = 3.15;
+  const totalSec = 1.75;
   const numSamples = Math.ceil(sampleRate * totalSec);
   const mix = new Float32Array(numSamples);
-  const notes = [
-    { freq: 659.25, offset: 0.00, decay: 0.65 },
-    { freq: 830.61, offset: 0.22, decay: 0.65 },
-    { freq: 987.77, offset: 0.44, decay: 0.92 },
-    { freq: 659.25, offset: 1.32, decay: 0.65 },
-    { freq: 830.61, offset: 1.54, decay: 0.65 },
-    { freq: 987.77, offset: 1.76, decay: 0.72 },
-    { freq: 1318.51, offset: 1.98, decay: 1.05 },
+  // Warm, velvety Apple-style chime: soft F5 -> A5 + D5 bloom with felt-mallet attack.
+  const voices = [
+    {
+      freq: 698.46, offset: 0.00, decay: 0.78, attack: 0.024,
+      harmonics: [
+        { ratio: 1, peak: 0.36, decayScale: 1.0 },
+        { ratio: 2, peak: 0.05, decayScale: 0.28 },
+      ],
+    },
+    {
+      freq: 880.00, offset: 0.18, decay: 1.38, attack: 0.028,
+      harmonics: [
+        { ratio: 1, peak: 0.42, decayScale: 1.0 },
+        { ratio: 2, peak: 0.045, decayScale: 0.22 },
+      ],
+    },
+    {
+      freq: 587.33, offset: 0.18, decay: 1.28, attack: 0.032,
+      harmonics: [
+        { ratio: 1, peak: 0.22, decayScale: 1.0 },
+      ],
+    },
   ];
-  const harmonics = [
-    { ratio: 1, peak: 0.54, decayScale: 1.0 },
-    { ratio: 2, peak: 0.18, decayScale: 0.55 },
-    { ratio: 3, peak: 0.06, decayScale: 0.28 },
-  ];
-  for (const { freq, offset, decay } of notes) {
+  for (const { freq, offset, decay, attack, harmonics } of voices) {
     const startIdx = Math.floor(offset * sampleRate);
     for (const { ratio, peak, decayScale } of harmonics) {
       const dur = Math.max(0.18, decay * decayScale);
       const len = Math.min(numSamples - startIdx, Math.ceil(dur * sampleRate));
       const omega = 2 * Math.PI * freq * ratio / sampleRate;
-      const attackSamples = Math.max(1, Math.floor(0.014 * sampleRate));
+      const attackSamples = Math.max(1, Math.floor(attack * sampleRate));
       const decayRate = Math.log(0.0008 / peak) / Math.max(1, len - attackSamples);
       for (let i = 0; i < len; i++) {
         const env = i < attackSamples
-          ? (i / attackSamples) * peak
+          ? 0.5 * (1 - Math.cos(Math.PI * i / attackSamples)) * peak
           : peak * Math.exp(decayRate * (i - attackSamples));
         mix[startIdx + i] += Math.sin(omega * i) * env;
       }
@@ -111,30 +136,85 @@ function ensureAlarmWav() {
   buf.writeUInt16LE(16, 34);
   buf.write('data', 36);
   buf.writeUInt32LE(dataSize, 40);
+  // Gentle 1800 Hz 1-pole low-pass + 0.58 master gain for warm, velvety Apple tone.
+  const rc = 1 / (2 * Math.PI * 1800);
+  const dt = 1 / sampleRate;
+  const lpAlpha = dt / (rc + dt);
+  let lp = 0;
   for (let i = 0; i < numSamples; i++) {
-    // Soft-clip limiter matching the Web Audio compressor feel.
-    const v = Math.tanh(mix[i] * 0.85);
-    buf.writeInt16LE(Math.max(-32767, Math.min(32767, Math.round(v * 32767))), 44 + i * 2);
+    lp += lpAlpha * (mix[i] - lp);
+    const v = Math.max(-1, Math.min(1, lp * 0.58));
+    buf.writeInt16LE(Math.round(v * 32767), 44 + i * 2);
   }
   fs.writeFileSync(target, buf);
   alarmWavPath = target;
   return alarmWavPath;
 }
 
-function playNativeAlarm() {
+function ensureSilentWarmWav() {
+  if (silentWarmWavPath && fs.existsSync(silentWarmWavPath)) return silentWarmWavPath;
+  const target = path.join(app.getPath('temp'), 'island-audio-warm-v1.wav');
+  if (fs.existsSync(target)) {
+    silentWarmWavPath = target;
+    return silentWarmWavPath;
+  }
+  const sampleRate = 22050;
+  const numSamples = Math.ceil(sampleRate * 0.06);
+  const dataSize = numSamples * 2;
+  const buf = Buffer.alloc(44 + dataSize);
+  buf.write('RIFF', 0);
+  buf.writeUInt32LE(36 + dataSize, 4);
+  buf.write('WAVE', 8);
+  buf.write('fmt ', 12);
+  buf.writeUInt32LE(16, 16);
+  buf.writeUInt16LE(1, 20);
+  buf.writeUInt16LE(1, 22);
+  buf.writeUInt32LE(sampleRate, 24);
+  buf.writeUInt32LE(sampleRate * 2, 28);
+  buf.writeUInt16LE(2, 32);
+  buf.writeUInt16LE(16, 34);
+  buf.write('data', 36);
+  buf.writeUInt32LE(dataSize, 40);
+  fs.writeFileSync(target, buf);
+  silentWarmWavPath = target;
+  return silentWarmWavPath;
+}
+
+function warmAudioEndpoint() {
   if (!onWindows) return false;
   try {
+    const ok = surfaceWatcher?.warmChime?.(ensureSilentWarmWav());
+    if (ok) lastAudioWarmedAt = Date.now();
+    return Boolean(ok);
+  } catch {
+    return false;
+  }
+}
+
+function playNativeAlarm() {
+  if (!onWindows) return false;
+  const now = Date.now();
+  if (now - lastNativeAlarmAt < 2500) return true;
+  lastNativeAlarmAt = now;
+  lastAudioWarmedAt = now;
+  try {
     const wav = ensureAlarmWav();
+    // Use the already-warm C# surface helper for zero-latency (<5 ms) playback in sync with the light.
+    if (surfaceWatcher?.playChime?.(wav)) {
+      return true;
+    }
     if (activeAlarmProcess && !activeAlarmProcess.killed) {
       try { activeAlarmProcess.kill(); } catch {}
     }
-    const child = spawn('powershell.exe', [
+    const shell = path.join(process.env.SystemRoot || 'C:\\Windows',
+      'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const child = spawn(shell, [
       '-NoProfile',
       '-NonInteractive',
       '-WindowStyle',
       'Hidden',
       '-Command',
-      '(New-Object System.Media.SoundPlayer $env:ISLAND_CHIME).PlaySync()',
+      '$p = New-Object System.Media.SoundPlayer $env:ISLAND_CHIME; $p.Load(); $p.PlaySync()',
     ], {
       env: { ...process.env, ISLAND_CHIME: wav },
       stdio: 'ignore',
@@ -148,6 +228,60 @@ function playNativeAlarm() {
   } catch {
     return false;
   }
+}
+
+function stopHiddenCompletionWave() {
+  clearTimeout(alarmWaveTimer);
+  alarmWaveTimer = undefined;
+  playingHiddenWave = false;
+}
+
+function triggerHiddenCompletionWave(playSound = false) {
+  if (quitting || !island || island.isDestroyed()) return;
+  stopHiddenCompletionWave();
+  playingHiddenWave = true;
+  const { bounds, layout } = computeIslandGeometry();
+  const { y: areaY } = screen.getPrimaryDisplay().workArea;
+  // Sit flush with the top edge of the monitor so the hidden wave emanates from the screen edge.
+  island.setBounds({ ...bounds, y: areaY });
+  sendLayout(layout, true);
+  if (fixedBounds) island.setIgnoreMouseEvents(true);
+  island.showInactive();
+  island.moveTop();
+  island.setAlwaysOnTop(true, 'screen-saver');
+  if (!island.webContents.isDestroyed()) {
+    island.webContents.send('island:completion-wave', { hidden: true, playSound });
+  }
+  alarmWaveTimer = setTimeout(() => {
+    alarmWaveTimer = undefined;
+    playingHiddenWave = false;
+    if (isHidden() && island && !island.isDestroyed()) {
+      island.hide();
+    }
+  }, 2000);
+}
+
+function scheduleAlarmFallback() {
+  clearTimeout(alarmFallbackTimer);
+  alarmFallbackTimer = setTimeout(() => {
+    alarmFallbackTimer = undefined;
+    playNativeAlarm();
+  }, 320);
+}
+
+function fireScheduledPomodoro() {
+  clearTimeout(pomodoroWakeTimer);
+  pomodoroWakeTimer = undefined;
+  scheduledTimerEndsAt = null;
+  if (!island || island.isDestroyed() || island.webContents.isDestroyed()) {
+    playNativeAlarm();
+    return;
+  }
+  if (isHidden()) {
+    triggerHiddenCompletionWave(false);
+  }
+  scheduleAlarmFallback();
+  island.webContents.send('island:timer-fire', { alarmPlayed: false });
 }
 
 const isHidden = () => hiddenByUser || (settings.hideInFullscreen && hiddenForFullscreen);
@@ -267,11 +401,11 @@ function computeIslandGeometry() {
   const { x: areaX, y: areaY, width: areaWidth } = screen.getPrimaryDisplay().workArea;
   const expandedSize = {
     width: Math.min(windowSizes.expanded.width, areaWidth),
-    height: windowSizes.expanded.height,
+    height: windowSizes.expanded.height + settings.topOffset,
   };
   const size = fixedBounds || expanded
     ? expandedSize
-    : { ...windowSizes.compact, width: Math.min(compactWidth, areaWidth) };
+    : { ...windowSizes.compact, width: Math.min(compactWidth, areaWidth), height: windowSizes.compact.height + settings.topOffset };
 
   const halfPanel = 192; // 180px half expanded island + 12px screen margin
   const minCenter = areaX + Math.min(halfPanel, Math.floor(areaWidth / 2));
@@ -310,9 +444,9 @@ function computeIslandGeometry() {
     bounds: {
       ...size,
       x: winX,
-      y: areaY + settings.topOffset,
+      y: areaY,
     },
-    layout: { align, companion, offsetX },
+    layout: { align, companion, offsetX, topOffset: settings.topOffset },
     centerX,
     minCenter,
     maxCenter,
@@ -324,7 +458,7 @@ function computeIslandGeometry() {
 function sendLayout(layout, force = false) {
   if (!island || island.isDestroyed() || island.webContents.isDestroyed()
     || island.webContents.isLoadingMainFrame()) return;
-  const sig = `${layout.align}|${layout.companion}|${layout.offsetX}`;
+  const sig = `${layout.align}|${layout.companion}|${layout.offsetX}|${layout.topOffset ?? settings.topOffset}`;
   if (!force && sig === lastLayoutSig) return;
   lastLayoutSig = sig;
   island.webContents.send('island:layout', layout);
@@ -334,7 +468,13 @@ function islandBounds() {
   return computeIslandGeometry().bounds;
 }
 
+function cancelSnapAnimation() {
+  clearTimeout(snapAnimationTimer);
+  snapAnimationTimer = undefined;
+}
+
 function positionIsland(forceLayout = false) {
+  cancelSnapAnimation();
   if (!island || island.isDestroyed()) return;
   const { bounds, layout } = computeIslandGeometry();
   island.setBounds(bounds);
@@ -348,10 +488,110 @@ function positionIsland(forceLayout = false) {
   }
 }
 
+function applyCustomCenter(centerX, minCenter, maxCenter) {
+  if (!island || island.isDestroyed()) return;
+  const span = Math.max(1, maxCenter - minCenter);
+  settings.horizontalPosition = 'custom';
+  settings.customX = Math.max(0, Math.min(1, (centerX - minCenter) / span));
+  const { bounds, layout } = computeIslandGeometry();
+  island.setBounds(bounds);
+  if (fixedBounds) {
+    pointerOrigin = island.getContentBounds();
+    pointerInterval = pointerPollInterval();
+  }
+  sendLayout(layout);
+}
+
+function tickDragMagnet() {
+  snapAnimationTimer = undefined;
+  if (!dragState || !island || island.isDestroyed()) return;
+  const mid = dragState.areaX + Math.round(dragState.areaWidth / 2);
+  const rawCenter = dragState.lastRawCenter;
+  const distFromMid = rawCenter - mid;
+  const absDist = Math.abs(distFromMid);
+  let targetCenter = rawCenter;
+
+  if (dragState.inCenterZone) {
+    // Subtle progressive give as the user pulls toward the break-free threshold.
+    const ratio = Math.min(1, absDist / centerReleaseRadius);
+    const stretch = absDist * 0.08 + (ratio ** 2) * 8;
+    targetCenter = mid + Math.round(Math.sign(distFromMid) * stretch);
+  } else if (absDist < centerPullRadius) {
+    const pull = ((1 - absDist / centerPullRadius) ** 2) * 18;
+    targetCenter = Math.round(rawCenter - Math.sign(distFromMid) * pull);
+  }
+
+  let nextCenter = targetCenter;
+  if (dragState.magnetGlide) {
+    const { from, startedAt, duration, mode } = dragState.magnetGlide;
+    const t = Math.min(1, (Date.now() - startedAt) / duration);
+    let eased;
+    if (mode === 'engage') {
+      const c1 = 1.25;
+      const c3 = c1 + 1;
+      eased = t >= 1 ? 1 : 1 + c3 * ((t - 1) ** 3) + c1 * ((t - 1) ** 2);
+    } else {
+      // Smooth ease-out with no overshoot so breaking free feels calm and fluid.
+      eased = 1 - ((1 - t) ** 3);
+    }
+    nextCenter = Math.round(from + (targetCenter - from) * eased);
+    if (t >= 1) {
+      dragState.magnetGlide = null;
+    } else {
+      const stepMs = Math.max(8, Math.min(16, pointerInterval || 16));
+      snapAnimationTimer = setTimeout(tickDragMagnet, stepMs);
+    }
+  }
+
+  dragState.currentCenter = nextCenter;
+  applyCustomCenter(nextCenter, dragState.minCenter, dragState.maxCenter);
+}
+
+function settleToCenterQuietly(fromCenter, targetCenter) {
+  cancelSnapAnimation();
+  if (!island || island.isDestroyed()) return;
+  const duration = 120;
+  const stepMs = Math.max(8, Math.min(16, pointerInterval || 16));
+  const startedAt = Date.now();
+
+  const tick = () => {
+    snapAnimationTimer = undefined;
+    if (!island || island.isDestroyed() || dragState || isHidden()) return;
+    const t = Math.min(1, (Date.now() - startedAt) / duration);
+    const eased = 1 - ((1 - t) ** 3);
+    const currentCenter = Math.round(fromCenter + (targetCenter - fromCenter) * eased);
+
+    if (t >= 1 || currentCenter === targetCenter) {
+      positionIsland(true);
+      if (fixedBounds) schedulePointerPoll(pointerInterval || 16);
+      return;
+    }
+
+    const { x: areaX, y: areaY, width: areaWidth } = screen.getPrimaryDisplay().workArea;
+    const expandedSize = {
+      width: Math.min(windowSizes.expanded.width, areaWidth),
+      height: windowSizes.expanded.height + settings.topOffset,
+    };
+    const size = fixedBounds || expanded
+      ? expandedSize
+      : { ...windowSizes.compact, width: Math.min(compactWidth, areaWidth), height: windowSizes.compact.height + settings.topOffset };
+    const halfWin = Math.round(size.width / 2);
+    const winX = Math.max(areaX, Math.min(currentCenter - halfWin, areaX + areaWidth - size.width));
+    const offsetX = currentCenter - (winX + halfWin);
+    const companion = currentCenter + 192 + 216 + 12 > areaX + areaWidth ? 'left' : 'right';
+    island.setBounds({ ...size, x: winX, y: areaY });
+    if (fixedBounds) pointerOrigin = island.getContentBounds();
+    sendLayout({ align: 'center', companion, offsetX, topOffset: settings.topOffset });
+    snapAnimationTimer = setTimeout(tick, stepMs);
+  };
+
+  snapAnimationTimer = setTimeout(tick, stepMs);
+}
+
 function finishHide() {
   clearTimeout(hideTimer);
   hideTimer = undefined;
-  if (isHidden() && island && !island.isDestroyed()) {
+  if (!playingHiddenWave && isHidden() && island && !island.isDestroyed()) {
     island.hide();
   }
 }
@@ -381,6 +621,7 @@ function pointerPollInterval() {
 
 function ensureIslandVisible() {
   if (quitting || !island || island.isDestroyed() || isHidden()) return;
+  stopHiddenCompletionWave();
   clearTimeout(hideTimer);
   hideTimer = undefined;
   clearTimeout(showSettleTimer);
@@ -417,6 +658,7 @@ function syncIslandVisibility() {
   mediaWatcher?.setVisible(!nextHidden);
   if (!island || island.isDestroyed()) return;
   if (nextHidden) {
+    cancelSnapAnimation();
     clearTimeout(showSettleTimer);
     showSettleTimer = undefined;
     insideVisual = false;
@@ -470,7 +712,7 @@ function pointInSurface(x, y, surface) {
 
 function pointInGrace(x, y, surface) {
   return surface && x >= surface.x - hoverGrace && x < surface.x + surface.width + hoverGrace
-    && y >= surface.y && y < surface.y + surface.height + hoverGrace;
+    && y >= surface.y - hoverGrace && y < surface.y + surface.height + hoverGrace;
 }
 
 function readSurface(region) {
@@ -500,9 +742,12 @@ function updatePointerZone() {
   const x = cursor.x - pointerOrigin.x;
   const y = cursor.y - pointerOrigin.y;
   const { companion } = pointerRegion;
-  const visual = Boolean(pointInSurface(x, y, pointerRegion) || pointInSurface(x, y, companion));
-  const baseZone = visual || (pointerRegion.expanded
-    && Boolean(pointInGrace(x, y, pointerRegion) || pointInGrace(x, y, companion)));
+  const pointerBusy = pointerActionActive || (now - pointerActionEndedAt < pointerBusyCooldownMs);
+  const suppressHoverExpand = pointerBusy && !pointerRegion.expanded && !insideVisual && !insideZone;
+  const visual = !suppressHoverExpand
+    && Boolean(pointInSurface(x, y, pointerRegion) || pointInSurface(x, y, companion));
+  const baseZone = !suppressHoverExpand && (visual || (pointerRegion.expanded
+    && Boolean(pointInGrace(x, y, pointerRegion) || pointInGrace(x, y, companion))));
   let zone = baseZone;
   if (shrinkHold) {
     if (!pointerRegion.expanded || baseZone) {
@@ -524,8 +769,8 @@ function updatePointerZone() {
     island.webContents.send('island:pointer-zone', zone, x);
   }
   const nearIsland = visual || zone || Boolean(shrinkHold)
-    || (y >= -20 && y <= windowSizes.expanded.height + 80
-      && x >= -80 && x <= windowSizes.expanded.width + 80);
+    || (y >= -hoverGrace - 20 && y <= windowSizes.expanded.height + hoverGrace + 60
+      && x >= -hoverGrace - 60 && x <= windowSizes.expanded.width + hoverGrace + 60);
   // Track a moving pointer at the display rate without querying the display on every tick.
   const idle = now - cursorMovedAt > 500;
   schedulePointerPoll(nearIsland ? (idle ? 32 : pointerInterval) : (idle ? 90 : 50));
@@ -598,6 +843,10 @@ function createIsland() {
       surfaceWatcher = watchWindowsSurface(island, {
         initialUserHidden: hiddenByUser,
         onFullscreenChange: setFullscreenHidden,
+        onPointerBusyChange: (busy) => {
+          if (pointerActionActive && !busy) pointerActionEndedAt = Date.now();
+          pointerActionActive = busy;
+        },
         onRestored: () => {
           if (!island || island.isDestroyed()) return;
           // A restarted helper can restore the window without seeing fullscreen end.
@@ -615,6 +864,7 @@ function createIsland() {
           sendVisibility(true);
         },
       });
+      try { surfaceWatcher?.preloadChime(ensureAlarmWav()); } catch {}
     }
   });
   island.on('minimize', () => {
@@ -626,11 +876,18 @@ function createIsland() {
     }
   });
   island.on('closed', () => {
+    cancelSnapAnimation();
     stopPointerPoll();
+    pointerActionActive = false;
+    pointerActionEndedAt = 0;
     clearTimeout(hideTimer);
     clearTimeout(showSettleTimer);
     clearTimeout(pomodoroWakeTimer);
     pomodoroWakeTimer = undefined;
+    clearTimeout(pomodoroWarmTimer);
+    pomodoroWarmTimer = undefined;
+    scheduledTimerEndsAt = null;
+    stopHiddenCompletionWave();
     surfaceWatcher?.stop();
     surfaceWatcher = undefined;
     island = undefined;
@@ -792,6 +1049,17 @@ if (!app.requestSingleInstanceLock()) {
     return getSettingsState();
   });
 
+  ipcMain.on('settings:test-pulse', (event) => {
+    if (!isSettingsFrame(event) || !island || island.isDestroyed()) return;
+    lastNativeAlarmAt = 0;
+    scheduleAlarmFallback();
+    if (isHidden()) {
+      triggerHiddenCompletionWave(true);
+    } else if (!island.webContents.isDestroyed()) {
+      island.webContents.send('island:completion-wave', { hidden: false, playSound: true, animateBorder: true });
+    }
+  });
+
   ipcMain.on('settings:close', (event) => {
     if (isSettingsFrame(event) && settingsWindow && !settingsWindow.isDestroyed()) {
       settingsWindow.close();
@@ -864,28 +1132,56 @@ if (!app.requestSingleInstanceLock()) {
     if (!isIslandFrame(event)) return;
     clearTimeout(pomodoroWakeTimer);
     pomodoroWakeTimer = undefined;
-    if (!Number.isFinite(endsAt)) return;
-    const delay = Math.max(0, endsAt - Date.now()) + 20;
-    pomodoroWakeTimer = setTimeout(() => {
-      pomodoroWakeTimer = undefined;
-      if (island && !island.isDestroyed() && !island.webContents.isDestroyed()) {
-        island.webContents.send('island:timer-fire');
-      }
-    }, delay);
+    clearTimeout(pomodoroWarmTimer);
+    pomodoroWarmTimer = undefined;
+    if (!Number.isFinite(endsAt)) {
+      scheduledTimerEndsAt = null;
+      return;
+    }
+    scheduledTimerEndsAt = endsAt;
+    if (onWindows) {
+      try { surfaceWatcher?.preloadChime(ensureAlarmWav()); } catch {}
+    }
+    const delay = Math.max(0, endsAt - Date.now()) + 2;
+    if (onWindows && delay > 900) {
+      // Silently wake an idle Windows audio endpoint ~800 ms before the chime fires.
+      pomodoroWarmTimer = setTimeout(() => {
+        pomodoroWarmTimer = undefined;
+        warmAudioEndpoint();
+      }, delay - 800);
+    }
+    pomodoroWakeTimer = setTimeout(fireScheduledPomodoro, delay);
   });
 
   ipcMain.on('island:play-alarm', (event) => {
     if (!isIslandFrame(event)) return;
+    clearTimeout(alarmFallbackTimer);
+    alarmFallbackTimer = undefined;
     playNativeAlarm();
+    if (isHidden() && !playingHiddenWave) {
+      triggerHiddenCompletionWave(false);
+    }
+  });
+
+  ipcMain.on('island:alarm-ack', (event) => {
+    if (!isIslandFrame(event)) return;
+    clearTimeout(alarmFallbackTimer);
+    alarmFallbackTimer = undefined;
   });
 
   ipcMain.on('island:drag-start', (event) => {
     if (!isIslandFrame(event) || !island || island.isDestroyed()) return;
+    cancelSnapAnimation();
     const cursor = screen.getCursorScreenPoint();
     const geom = computeIslandGeometry();
+    const mid = geom.areaX + Math.round(geom.areaWidth / 2);
     dragState = {
       startCursorX: cursor.x,
       startCenterX: geom.centerX,
+      currentCenter: geom.centerX,
+      lastRawCenter: geom.centerX,
+      inCenterZone: Math.abs(geom.centerX - mid) <= centerEngageRadius,
+      magnetGlide: null,
       minCenter: geom.minCenter,
       maxCenter: geom.maxCenter,
       areaX: geom.areaX,
@@ -900,33 +1196,69 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.on('island:drag-move', (event) => {
     if (!isIslandFrame(event) || !dragState || !island || island.isDestroyed()) return;
     const cursor = screen.getCursorScreenPoint();
-    const span = Math.max(1, dragState.maxCenter - dragState.minCenter);
-    const nextCenter = Math.max(dragState.minCenter, Math.min(dragState.maxCenter,
+    const mid = dragState.areaX + Math.round(dragState.areaWidth / 2);
+    const rawCenter = Math.max(dragState.minCenter, Math.min(dragState.maxCenter,
       dragState.startCenterX + (cursor.x - dragState.startCursorX)));
-    settings.horizontalPosition = 'custom';
-    settings.customX = (nextCenter - dragState.minCenter) / span;
-    positionIsland();
+    dragState.lastRawCenter = rawCenter;
+    const absDist = Math.abs(rawCenter - mid);
+
+    if (!dragState.inCenterZone && absDist <= centerEngageRadius) {
+      dragState.inCenterZone = true;
+      dragState.magnetGlide = {
+        from: dragState.currentCenter,
+        startedAt: Date.now(),
+        duration: 160,
+        mode: 'engage',
+      };
+      if (!island.webContents.isDestroyed()) {
+        island.webContents.send('island:snapped', 'center-engage');
+      }
+    } else if (dragState.inCenterZone && absDist > centerReleaseRadius) {
+      dragState.inCenterZone = false;
+      dragState.magnetGlide = {
+        from: dragState.currentCenter,
+        startedAt: Date.now(),
+        duration: 200,
+        mode: 'release',
+      };
+      if (!island.webContents.isDestroyed()) {
+        const dir = rawCenter >= mid ? 'right' : 'left';
+        island.webContents.send('island:snapped', `center-release-${dir}`);
+      }
+    }
+
+    cancelSnapAnimation();
+    tickDragMagnet();
   });
 
   ipcMain.on('island:drag-end', (event) => {
     if (!isIslandFrame(event) || !dragState) return;
+    cancelSnapAnimation();
     const geom = computeIslandGeometry();
     const mid = dragState.areaX + Math.round(dragState.areaWidth / 2);
-    if (Math.abs(geom.centerX - mid) <= 20) {
+    const fromCenter = geom.centerX;
+    const rawDist = Math.abs(dragState.lastRawCenter - mid);
+    let snappedCenter = false;
+    if (dragState.inCenterZone || rawDist <= centerSnapThreshold || Math.abs(fromCenter - mid) <= centerSnapThreshold) {
       settings.horizontalPosition = 'center';
       settings.customX = 0.5;
-    } else if (geom.centerX - dragState.minCenter <= 16) {
+      snappedCenter = true;
+    } else if (fromCenter - dragState.minCenter <= 16) {
       settings.horizontalPosition = 'left';
       settings.customX = 0;
-    } else if (dragState.maxCenter - geom.centerX <= 16) {
+    } else if (dragState.maxCenter - fromCenter <= 16) {
       settings.horizontalPosition = 'right';
       settings.customX = 1;
     }
     dragState = null;
     saveSettings();
-    positionIsland(true);
     notifySettingsWindow();
-    if (fixedBounds) schedulePointerPoll(pointerInterval || 16);
+    if (snappedCenter && Math.abs(fromCenter - mid) >= 1) {
+      settleToCenterQuietly(fromCenter, mid);
+    } else {
+      positionIsland(true);
+      if (fixedBounds) schedulePointerPoll(pointerInterval || 16);
+    }
   });
 
   app.whenReady().then(() => {
@@ -953,7 +1285,12 @@ if (!app.requestSingleInstanceLock()) {
     screen.on('display-metrics-changed', () => positionIsland(true));
     screen.on('display-added', () => positionIsland(true));
     screen.on('display-removed', () => positionIsland(true));
-    powerMonitor.on('resume', ensureIslandVisible);
+    powerMonitor.on('resume', () => {
+      ensureIslandVisible();
+      if (Number.isFinite(scheduledTimerEndsAt) && Date.now() >= scheduledTimerEndsAt) {
+        fireScheduledPomodoro();
+      }
+    });
     powerMonitor.on('unlock-screen', ensureIslandVisible);
     app.on('activate', () => {
       if (!island) createIsland();

@@ -3,6 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const island = document.querySelector('.island');
 const hoverZone = document.querySelector('.hover-zone');
+const completionWave = byId('completion-wave');
 const compact = document.querySelector('.compact');
 const expandedView = byId('expanded');
 const expandButton = byId('expand');
@@ -28,7 +29,7 @@ let hideTransitionHandler;
 let pointerRegionFrame;
 let lastPointerSignature = '';
 let clockTimeout;
-let ringMotion;
+let dialDragging = false;
 let timerTimeout;
 let lastCompactLabel = '';
 let draggingIsland = false;
@@ -174,8 +175,8 @@ function scheduleCollapse() {
 }
 
 function isEditing() {
-  return draggingIsland || !calendarOverlay.hidden || (document.hasFocus()
-    && document.activeElement.matches('#todo-input, #duration-input, #session-input, #event-input, .inline-edit'));
+  return draggingIsland || dialDragging || !calendarOverlay.hidden || (document.hasFocus()
+    && document.activeElement.matches('#todo-input, #event-input, .inline-edit'));
 }
 
 function updatePointerInside(inside, x) {
@@ -301,16 +302,45 @@ desktopWindow.onLayoutChange?.((layout) => {
   if (!layout) return;
   document.body.dataset.align = layout.align || 'center';
   document.body.dataset.companion = layout.companion || 'right';
+  if (Number.isFinite(layout.topOffset)) {
+    document.body.style.setProperty('--top-offset', `${layout.topOffset}px`);
+  }
   hoverZone.style.setProperty('--custom-offset-x', `${layout.offsetX || 0}px`);
   lastPointerSignature = '';
   sendPointerRegion();
+});
+
+let snapMotion;
+
+desktopWindow.onSnapped?.((edge) => {
+  if (edge === 'center-engage') {
+    island.setAttribute('data-center-magnet', '');
+    if (reducedMotion.matches) return;
+    snapMotion?.cancel();
+    snapMotion = island.animate([
+      { scale: 1, translate: '0 0', borderColor: '#282828', boxShadow: '0 4px 9px #0008' },
+      { scale: 1.05, translate: '0 1.5px', borderColor: '#e5e5e5', boxShadow: '0 6px 24px #ffffff38, 0 0 0 1.5px #ffffff60', offset: 0.3 },
+      { scale: 0.985, translate: '0 -0.5px', borderColor: '#b0b0b0', boxShadow: '0 4px 18px #ffffff26, 0 0 0 1px #ffffff40', offset: 0.65 },
+      { scale: 1, translate: '0 0', borderColor: '#9a9a9a', boxShadow: '0 4px 18px #ffffff24, 0 0 0 1px #ffffff38' },
+    ], { duration: 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+  } else if (edge === 'center-release-left' || edge === 'center-release-right') {
+    island.removeAttribute('data-center-magnet');
+    if (reducedMotion.matches) return;
+    const kick = edge === 'center-release-right' ? 3 : -3;
+    snapMotion?.cancel();
+    snapMotion = island.animate([
+      { transform: 'translate3d(0, 0, 0) scale(1, 1)' },
+      { transform: `translate3d(${kick}px, 0, 0) scale(1.022, 0.988)`, offset: 0.35 },
+      { transform: 'translate3d(0, 0, 0) scale(1, 1)' },
+    ], { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+  }
 });
 
 island.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || !desktopWindow.startDrag) return;
   const onCompact = Boolean(event.target.closest('.compact-open'));
   const onInteractive = Boolean(event.target.closest(
-    'button, input, textarea, [tabindex="0"], a, label, .media-scrub, .editable, .monthly-title',
+    'button, input, textarea, [tabindex="0"], a, label, .media-scrub, .editable, .monthly-title, .ring-stage',
   ));
   if (!onCompact && onInteractive) return;
   dragCandidate = {
@@ -326,6 +356,7 @@ window.addEventListener('pointermove', (event) => {
     if (Math.abs(event.screenX - dragCandidate.startX) < 6) return;
     dragCandidate.started = true;
     draggingIsland = true;
+    window.getSelection?.()?.removeAllRanges();
     clearTimeout(openTimeout);
     clearTimeout(leaveTimeout);
     island.setAttribute('data-dragging', '');
@@ -343,7 +374,9 @@ function finishIslandDrag(event) {
   if (!wasDragging) return;
   suppressClickUntil = Date.now() + 180;
   draggingIsland = false;
+  snapMotion?.cancel();
   island.removeAttribute('data-dragging');
+  island.removeAttribute('data-center-magnet');
   try { island.releasePointerCapture(pointerId); } catch {}
   desktopWindow.endDrag?.();
   lastPointerSignature = '';
@@ -393,6 +426,9 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     setMonthPickerOpen(false);
     calendarMonthButton.focus({ preventScroll: true });
+  } else if (focusView === 'setup' && island.dataset.panel === 'panel-focus') {
+    event.preventDefault();
+    exitFocusSetup(false);
   } else collapseIsland(true);
 });
 
@@ -471,7 +507,7 @@ function syncMediaPanelOpen() {
 }
 
 function updateCompactDetails() {
-  compactBrowser.hidden = !browserMedia || !compactEvent.hidden;
+  compactBrowser.hidden = !browserMedia;
   const visibleStatus = [...expandButton.children].filter((item) => !item.hidden)
     .map((item) => (item.dataset.label || item.textContent).trim()).filter(Boolean);
   const label = ['Expand Island', ...visibleStatus].join('. ');
@@ -1519,43 +1555,100 @@ renderCalendar();
 
 const timerKey = 'island.timer';
 const durationKey = 'island.timer.durations';
+const configuredKey = 'island.timer.configured';
 const defaultMinutes = { focus: 25, break: 5 };
-const durationLimit = { focus: 120, break: 60 };
+const durationLimit = { focus: 120, break: 30 };
 const savedDurations = readSaved(durationKey);
 const durationMinutes = {
   focus: validMinutes(savedDurations?.focus, 'focus') ?? defaultMinutes.focus,
   break: validMinutes(savedDurations?.break, 'break') ?? defaultMinutes.break,
 };
+const focusPanel = byId('panel-focus');
+const focusModeSwitch = byId('focus-mode-switch');
 const focusTimeButton = byId('focus-time-button');
 const focusTime = byId('focus-time');
-const durationEditor = byId('duration-editor');
-const durationInput = byId('duration-input');
-const durationFeedback = byId('duration-feedback');
 const focusRing = byId('focus-ring');
-const focusStroke = focusRing.querySelector('.focus-ring-progress');
+const focusRingButton = byId('focus-ring-button');
+const focusOuterProgress = byId('focus-outer-progress');
+const focusOuterLap = byId('focus-outer-lap');
+const focusInnerProgress = byId('focus-inner-progress');
+const focusTipOuter = byId('focus-tip-outer');
+const focusGlowOuter = byId('focus-glow-outer');
+const focusTipInner = byId('focus-tip-inner');
+const focusGlowInner = byId('focus-glow-inner');
+const focusOuterTicksEl = byId('focus-outer-ticks');
+const focusInnerTicksEl = byId('focus-inner-ticks');
+const setupStepLabel = byId('setup-step-label');
+const setupBarFocus = byId('setup-bar-focus');
+const setupBarBreak = byId('setup-bar-break');
+const setupNumber = byId('setup-number');
+const setupQuiet = byId('setup-quiet');
+const setupBackPill = byId('setup-back-pill');
+const sessionPill = byId('session-pill');
+const sessionPipsEl = byId('session-pips');
 const focusSessions = byId('focus-sessions');
-const sessionInput = byId('session-input');
 const sessionDec = byId('session-dec');
 const sessionInc = byId('session-inc');
-const sessionClear = byId('session-clear');
 const focusStatus = byId('focus-status');
 const focusReset = byId('focus-reset');
 const compactFocus = byId('compact-focus');
 const compactFocusText = compactFocus.querySelector('span');
-const modeButtons = [...document.querySelectorAll('[data-mode]')];
+const modeButtons = [...document.querySelectorAll('.focus-mode-switch [data-mode]')];
 let toneContext;
 let bellSetupTimeout;
 let bellSuspendTimeout;
-let editingMode;
-let pressMotion;
-let unwindMotion;
 const savedTimer = readSaved(timerKey);
 let sessionTarget = Number.isInteger(savedTimer?.sessionTarget) && savedTimer.sessionTarget >= 1
   && savedTimer.sessionTarget <= 12 ? savedTimer.sessionTarget : 4;
 let completedSessions = Number.isSafeInteger(savedTimer?.completedSessions) && savedTimer.completedSessions >= 0
   ? savedTimer.completedSessions : 0;
 if (completedSessions > sessionTarget) completedSessions = (completedSessions - 1) % sessionTarget + 1;
-let editingSessions = false;
+
+const DIAL_OUTER_R = 61;
+const DIAL_INNER_R = 42;
+const DIAL_OUTER_C = 2 * Math.PI * DIAL_OUTER_R;
+const DIAL_INNER_C = 2 * Math.PI * DIAL_INNER_R;
+const DIAL_CX = 70;
+const DIAL_CY = 70;
+
+const hasConfiguredTimer = Boolean(localStorage.getItem(configuredKey) || savedTimer || savedDurations);
+let focusView = hasConfiguredTimer ? 'timer' : 'setup';
+let setupStep = 'focus';
+let draftFocusMinutes = durationMinutes.focus;
+let draftBreakMinutes = durationMinutes.break;
+let dispFocusMin = durationMinutes.focus;
+let targetFocusMin = durationMinutes.focus;
+let dispBreakMin = durationMinutes.break;
+let targetBreakMin = durationMinutes.break;
+let dispTimerFrac = 1;
+let dialDragRing = null;
+let dialLastAngle = 0;
+let dialRawMinutes = durationMinutes.focus;
+let dialBumpTimeout;
+let dialFrame;
+let dialLastTs = 0;
+
+function createDialTicks(container, count, radius, majorLen, minorLen) {
+  const ticks = [];
+  for (let i = 0; i < count; i++) {
+    const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
+    const isMajor = i % 5 === 0;
+    const r1 = radius - 6.5;
+    const r2 = radius - (isMajor ? majorLen : minorLen);
+    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+    line.setAttribute('class', isMajor ? 'tick major' : 'tick');
+    line.setAttribute('x1', (DIAL_CX + Math.cos(angle) * r1).toFixed(2));
+    line.setAttribute('y1', (DIAL_CY + Math.sin(angle) * r1).toFixed(2));
+    line.setAttribute('x2', (DIAL_CX + Math.cos(angle) * r2).toFixed(2));
+    line.setAttribute('y2', (DIAL_CY + Math.sin(angle) * r2).toFixed(2));
+    container.appendChild(line);
+    ticks.push({ el: line, frac: i / count, isMajor });
+  }
+  return ticks;
+}
+
+const focusOuterTicks = createDialTicks(focusOuterTicksEl, 60, DIAL_OUTER_R, 10.5, 8.5);
+const focusInnerTicks = createDialTicks(focusInnerTicksEl, 30, DIAL_INNER_R, 9.5, 7.8);
 
 function validMinutes(value, mode) {
   return Number.isInteger(value) && value >= 1 && value <= durationLimit[mode] ? value : null;
@@ -1605,44 +1698,49 @@ function syncTimerBell(bellPlaying = false) {
     if (toneContext || remainingTime() < 1000) prepareTimerBell();
     else bellSetupTimeout = setTimeout(prepareTimerBell, 400);
   } else if (toneContext) {
-    // Allow the full multi-chime bell tail to finish before releasing the audio device.
+    // Allow the Apple glass chime tail to finish before releasing the audio device.
     bellSuspendTimeout = setTimeout(() => {
       if (timer.endsAt === null) toneContext?.suspend().catch(() => {});
-    }, bellPlaying ? 3800 : 600);
+    }, bellPlaying ? 2200 : 600);
   }
 }
 
 function scheduleBellChime(ctx) {
   const start = ctx.currentTime + 0.02;
-  const compressor = ctx.createDynamicsCompressor();
-  compressor.threshold.value = -12;
-  compressor.knee.value = 12;
-  compressor.ratio.value = 4;
-  compressor.attack.value = 0.004;
-  compressor.release.value = 0.12;
+  const filter = ctx.createBiquadFilter();
+  filter.type = 'lowpass';
+  filter.frequency.value = 1800;
+  filter.Q.value = 0.7;
 
   const master = ctx.createGain();
-  master.gain.value = 0.68;
-  compressor.connect(master).connect(ctx.destination);
+  master.gain.value = 0.58;
+  filter.connect(master).connect(ctx.destination);
 
-  // Two warm ascending bell phrases (~3.0s total) so completion is unmistakable without harshness.
-  const notes = [
-    { freq: 659.25, offset: 0.00, decay: 0.65 },  // E5
-    { freq: 830.61, offset: 0.22, decay: 0.65 },  // G#5
-    { freq: 987.77, offset: 0.44, decay: 0.92 },  // B5
-    { freq: 659.25, offset: 1.32, decay: 0.65 },  // E5
-    { freq: 830.61, offset: 1.54, decay: 0.65 },  // G#5
-    { freq: 987.77, offset: 1.76, decay: 0.72 },  // B5
-    { freq: 1318.51, offset: 1.98, decay: 1.05 }, // E6
+  // Warm, velvety Apple-style chime: soft F5 -> A5 + D5 bloom with felt-mallet attack.
+  const voices = [
+    {
+      freq: 698.46, offset: 0.00, decay: 0.78, attack: 0.024,
+      harmonics: [
+        { ratio: 1, peak: 0.36, decayScale: 1.0 },
+        { ratio: 2, peak: 0.05, decayScale: 0.28 },
+      ],
+    },
+    {
+      freq: 880.00, offset: 0.18, decay: 1.38, attack: 0.028,
+      harmonics: [
+        { ratio: 1, peak: 0.42, decayScale: 1.0 },
+        { ratio: 2, peak: 0.045, decayScale: 0.22 },
+      ],
+    },
+    {
+      freq: 587.33, offset: 0.18, decay: 1.28, attack: 0.032,
+      harmonics: [
+        { ratio: 1, peak: 0.22, decayScale: 1.0 },
+      ],
+    },
   ];
 
-  const harmonics = [
-    { ratio: 1, peak: 0.54, decayScale: 1.0 },
-    { ratio: 2, peak: 0.18, decayScale: 0.55 },
-    { ratio: 3, peak: 0.06, decayScale: 0.28 },
-  ];
-
-  for (const { freq, offset, decay } of notes) {
+  for (const { freq, offset, decay, attack, harmonics } of voices) {
     const at = start + offset;
     for (const { ratio, peak, decayScale } of harmonics) {
       const osc = ctx.createOscillator();
@@ -1650,27 +1748,25 @@ function scheduleBellChime(ctx) {
       const dur = Math.max(0.18, decay * decayScale);
       osc.type = 'sine';
       osc.frequency.value = freq * ratio;
-      gain.gain.setValueAtTime(0.0008, at);
-      gain.gain.exponentialRampToValueAtTime(peak, at + 0.014);
+      gain.gain.setValueAtTime(0.0001, at);
+      gain.gain.linearRampToValueAtTime(peak, at + attack);
       gain.gain.exponentialRampToValueAtTime(0.0008, at + dur);
-      osc.connect(gain).connect(compressor);
+      osc.connect(gain).connect(filter);
       osc.start(at);
-      osc.stop(at + dur + 0.03);
+      osc.stop(at + dur + 0.04);
     }
   }
 }
 
 function playTimerBell() {
-  // Hidden Chromium windows on Windows can suspend Web Audio; use main-process native audio directly.
-  if (!islandVisible && desktopWindow.playSystemAlarm) {
-    desktopWindow.playSystemAlarm();
-    return;
-  }
+  // Use Chromium Web Audio (direct WASAPI) for both visible and hidden states so sound is
+  // instant (zero process-spawn/compile lag) and 100% identical, falling back to native WAV only on failure.
   try {
     toneContext ??= new AudioContext();
     const ctx = toneContext;
     if (ctx.state === 'running') {
       scheduleBellChime(ctx);
+      desktopWindow.ackAlarmPlayed?.();
       return;
     }
     let settled = false;
@@ -1683,8 +1779,12 @@ function playTimerBell() {
       if (settled) return;
       settled = true;
       clearTimeout(fallback);
-      if (ctx.state === 'running') scheduleBellChime(ctx);
-      else desktopWindow.playSystemAlarm?.();
+      if (ctx.state === 'running') {
+        scheduleBellChime(ctx);
+        desktopWindow.ackAlarmPlayed?.();
+      } else {
+        desktopWindow.playSystemAlarm?.();
+      }
     }).catch(() => {
       if (settled) return;
       settled = true;
@@ -1696,44 +1796,467 @@ function playTimerBell() {
   }
 }
 
-function settleTimer() {
+const HORIZON_VS = `
+  attribute vec2 a_pos;
+  void main() { gl_Position = vec4(a_pos, 0.0, 1.0); }
+`;
+
+const HORIZON_FS = `
+  precision highp float;
+
+  uniform vec2 u_res;
+  uniform float u_dpr;
+  uniform float u_time;
+  uniform float u_hidden;
+  uniform float u_reduced;
+  uniform vec2 u_edgeFadeLR;
+  uniform vec2 u_boxCenter;
+  uniform vec2 u_boxHalf;
+  uniform float u_boxRadius;
+
+  float sdRoundedBox(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + vec2(r);
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+  }
+
+  float envNote(float t, float startT, float attack, float decay) {
+    float dt = t - startT;
+    if (dt <= 0.0) return 0.0;
+    return smoothstep(0.0, attack, dt) * exp(-dt * decay);
+  }
+
+  // Physically decelerating acoustic wave: fast launch, smooth dispersion & width expansion.
+  float appleWave(float dist, float t, float startT, float maxReach, float decel, float baseW, float fadeRate) {
+    float dt = t - startT;
+    if (dt <= 0.0) return 0.0;
+    float progress = 1.0 - exp(-dt * decel);
+    float front = maxReach * progress;
+    float width = baseW + front * 0.22;
+    float band = exp(-pow((dist - front) / width, 2.0));
+    float env = smoothstep(0.0, 0.05, dt) * exp(-dt * fadeRate);
+    return band * env;
+  }
+
+  // Subtle 8-bit dither eliminates concentric banding on dark OLED/IPS displays.
+  float hash12(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+  }
+
+  void main() {
+    vec2 px = vec2(gl_FragCoord.x, u_res.y - gl_FragCoord.y) / max(u_dpr, 1.0);
+    vec2 cssRes = u_res / max(u_dpr, 1.0);
+    float t = u_time;
+
+    // One unified musical breath synced to F5 (0.00s) -> A5+D5 chord bloom (0.18s).
+    float n1 = envNote(t, 0.00, 0.055, 2.8) * 0.58;
+    float n2 = envNote(t, 0.16, 0.075, 2.05) * 0.92;
+    float master = clamp(n1 + n2, 0.0, 1.2);
+
+    // Living optical caustics — subtle warm-pearl to cool-silver refraction drift.
+    vec2 rel = px - u_boxCenter;
+    float angle = atan(rel.y, rel.x);
+    float caustic = 0.5 + 0.5 * sin(angle * 2.0 - t * 2.6 + rel.x * 0.012);
+    float shimmer = 0.5 + 0.5 * cos(angle * 3.0 + t * 2.1 - rel.y * 0.014);
+
+    vec3 pureWhite = vec3(1.0, 1.0, 1.0);
+    vec3 coolPearl = vec3(0.79, 0.88, 1.0);
+    vec3 warmOpal  = vec3(0.95, 0.90, 0.99);
+    vec3 deepMist  = vec3(0.68, 0.78, 0.96);
+    vec3 glassTint = mix(coolPearl, warmOpal, caustic * 0.42 + shimmer * 0.18);
+
+    float radiance = 0.0;
+    float specMix = 0.0;
+    float waveMix = 0.0;
+
+    if (u_hidden > 0.5) {
+      float dx = rel.x;
+      float dy = max(px.y, 0.0);
+
+      // Silky optical horizon pouring from y = 0 with gentle lateral breathing.
+      float spreadX = 96.0 + master * 78.0 + caustic * 12.0;
+      float horiz = exp(-pow(dx / spreadX, 2.0));
+
+      // Inverse-square specular bezel core (crisp near y=0, silky exponential tail).
+      float bezel = (1.0 / (1.0 + pow(dy / (2.6 + master * 2.2), 1.85)))
+        * exp(-pow(dx / (74.0 + master * 58.0), 2.0));
+
+      // Deep velvety light wash cascading downward.
+      float wash = exp(-dy / (24.0 + master * 38.0)) * horiz;
+
+      // Single decelerating acoustic wave packet through the mist.
+      float dist = length(vec2(dx * 0.44, dy * 1.15));
+      float wave = u_reduced > 0.5 ? 0.0
+        : appleWave(dist, t, 0.14, 138.0, 3.2, 10.0, 2.25)
+          * exp(-dist / 120.0) * smoothstep(0.0, 7.0, dy);
+
+      radiance = bezel * master * 0.98 + wash * master * 0.46 + wave * 0.48;
+      specMix = clamp(bezel * 1.15 + wave * 0.35, 0.0, 1.0);
+      waveMix = clamp(wave * 1.3, 0.0, 1.0);
+    } else {
+      float sd = sdRoundedBox(rel, u_boxHalf, u_boxRadius);
+      float outD = max(sd, 0.0);
+
+      // Inverse-square glass rim light + velvety atmospheric bloom + decelerating contour wave.
+      float topWaveFade = smoothstep(0.0, 14.0, px.y);
+      float rim = (1.0 / (1.0 + pow(outD / (4.2 + master * 3.4), 1.8))) * master;
+      float bloom = exp(-outD / (18.0 + master * 17.0)) * master;
+      float wave = u_reduced > 0.5 ? 0.0
+        : appleWave(outD, t, 0.14, 78.0, 3.6, 7.5, 2.45)
+          * exp(-outD / 66.0) * topWaveFade;
+
+      // Subtle living caustic modulation along the glass rim.
+      float rimMod = 0.88 + 0.12 * caustic;
+      radiance = rim * 0.72 * rimMod + bloom * 0.32 + wave * 0.46;
+      specMix = clamp(rim * 0.92 + wave * 0.42, 0.0, 1.0);
+      waveMix = clamp(wave * 1.25, 0.0, 1.0);
+    }
+
+    // Smooth optical vignette before floating window edges (zero hard cuts).
+    float fadeL = mix(1.0, smoothstep(0.0, 64.0, px.x), u_edgeFadeLR.x);
+    float fadeR = mix(1.0, smoothstep(0.0, 64.0, cssRes.x - px.x), u_edgeFadeLR.y);
+    float fadeB = smoothstep(0.0, 56.0, cssRes.y - px.y);
+    radiance *= fadeL * fadeR * fadeB;
+
+    // Soft filmic shoulder (1 - exp(-x)) for natural optical roll-off without clipping.
+    float alpha = 1.0 - exp(-radiance * 1.18);
+    // Micro-dither only where light is present to eliminate 8-bit dark banding.
+    float dither = (hash12(gl_FragCoord.xy + fract(t) * 60.0) - 0.5) / 255.0;
+    alpha = clamp(alpha + dither * step(0.002, alpha), 0.0, 1.0);
+
+    vec3 col = mix(deepMist, glassTint, clamp(alpha * 1.15 + waveMix * 0.3, 0.0, 1.0));
+    col = mix(col, pureWhite, specMix * 0.82);
+    gl_FragColor = vec4(col * alpha, alpha);
+  }
+`;
+
+let horizonGl = null;
+let horizonFrame;
+let waveStartedAt = 0;
+
+function ensureHorizonGl() {
+  if (horizonGl || !completionWave) return horizonGl;
+  const gl = completionWave.getContext('webgl', {
+    alpha: true,
+    premultipliedAlpha: true,
+    antialias: true,
+  });
+  if (!gl) return null;
+  const compile = (type, src) => {
+    const sh = gl.createShader(type);
+    gl.shaderSource(sh, src);
+    gl.compileShader(sh);
+    if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) return null;
+    return sh;
+  };
+  const vs = compile(gl.VERTEX_SHADER, HORIZON_VS);
+  const fs = compile(gl.FRAGMENT_SHADER, HORIZON_FS);
+  if (!vs || !fs) return null;
+  const prog = gl.createProgram();
+  gl.attachShader(prog, vs);
+  gl.attachShader(prog, fs);
+  gl.linkProgram(prog);
+  if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) return null;
+  gl.useProgram(prog);
+  const buf = gl.createBuffer();
+  gl.bindBuffer(gl.ARRAY_BUFFER, buf);
+  gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, -1, 1, 1, -1, 1, 1]), gl.STATIC_DRAW);
+  const loc = gl.getAttribLocation(prog, 'a_pos');
+  gl.enableVertexAttribArray(loc);
+  gl.vertexAttribPointer(loc, 2, gl.FLOAT, false, 0, 0);
+  horizonGl = {
+    gl,
+    u: {
+      res: gl.getUniformLocation(prog, 'u_res'),
+      dpr: gl.getUniformLocation(prog, 'u_dpr'),
+      time: gl.getUniformLocation(prog, 'u_time'),
+      hidden: gl.getUniformLocation(prog, 'u_hidden'),
+      reduced: gl.getUniformLocation(prog, 'u_reduced'),
+      edgeFadeLR: gl.getUniformLocation(prog, 'u_edgeFadeLR'),
+      boxCenter: gl.getUniformLocation(prog, 'u_boxCenter'),
+      boxHalf: gl.getUniformLocation(prog, 'u_boxHalf'),
+      boxRadius: gl.getUniformLocation(prog, 'u_boxRadius'),
+    },
+  };
+  return horizonGl;
+}
+
+function playCompletionWave(fromHidden = false) {
+  if (!completionWave) return;
+  const now = Date.now();
+  if (completionWave.hasAttribute('data-active') && now - waveStartedAt < 250) return;
+  waveStartedAt = now;
+  if (horizonFrame !== undefined) {
+    cancelAnimationFrame(horizonFrame);
+    horizonFrame = undefined;
+  }
+
+  const ctx = ensureHorizonGl();
+  if (!ctx) return;
+
+  const hiddenMode = fromHidden || !islandVisible;
+  const align = document.body.dataset.align || 'center';
+  const offsetX = parseFloat(hoverZone.style.getPropertyValue('--custom-offset-x')) || 0;
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const width = Math.max(1, Math.round(window.innerWidth * dpr));
+  const height = Math.max(1, Math.round(window.innerHeight * dpr));
+  if (completionWave.width !== width || completionWave.height !== height) {
+    completionWave.width = width;
+    completionWave.height = height;
+  }
+  ctx.gl.viewport(0, 0, width, height);
+
+  let cx = window.innerWidth / 2 + offsetX;
+  let cy = 0;
+  let halfW = Math.max(46, (compactWidth || 92) / 2);
+  let halfH = 16;
+  let radius = 16;
+
+  if (hiddenMode) {
+    if (align === 'left') cx = 12 + halfW;
+    else if (align === 'right') cx = window.innerWidth - 12 - halfW;
+    cy = 0;
+  } else {
+    const rect = island.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      cx = rect.left + rect.width / 2;
+      cy = rect.top + rect.height / 2;
+      halfW = rect.width / 2;
+      halfH = rect.height / 2;
+      radius = wantsExpanded ? 23 : Math.min(19, halfH);
+    }
+  }
+
+  completionWave.dataset.hidden = String(hiddenMode);
+  completionWave.setAttribute('data-active', '');
+
+  const fadeL = align === 'left' ? 0.0 : 1.0;
+  const fadeR = align === 'right' ? 0.0 : 1.0;
+  const startMs = performance.now();
+  const durationSec = 1.85;
+  const draw = (ts) => {
+    const elapsed = (ts - startMs) / 1000;
+    const { gl, u } = ctx;
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (elapsed >= durationSec) {
+      horizonFrame = undefined;
+      completionWave.removeAttribute('data-active');
+      return;
+    }
+    gl.uniform2f(u.res, width, height);
+    gl.uniform1f(u.dpr, dpr);
+    gl.uniform1f(u.time, elapsed);
+    gl.uniform1f(u.hidden, hiddenMode ? 1.0 : 0.0);
+    gl.uniform1f(u.reduced, reducedMotion.matches ? 1.0 : 0.0);
+    gl.uniform2f(u.edgeFadeLR, fadeL, fadeR);
+    gl.uniform2f(u.boxCenter, cx, cy);
+    gl.uniform2f(u.boxHalf, halfW, halfH);
+    gl.uniform1f(u.boxRadius, radius);
+    gl.drawArrays(gl.TRIANGLES, 0, 6);
+    horizonFrame = requestAnimationFrame(draw);
+  };
+  horizonFrame = requestAnimationFrame(draw);
+}
+
+function pulseIslandBorder() {
+  if (!islandVisible || reducedMotion.matches) return;
+  island.animate([
+    { scale: 1, borderColor: '#282828', boxShadow: '0 4px 9px #0008' },
+    { scale: 1.012, borderColor: '#9fb4d0', boxShadow: '0 5px 18px #d8e8ff20, 0 0 0 1px #ffffff24', offset: 0.14 },
+    { scale: 1.02, borderColor: '#dce8f8', boxShadow: '0 6px 26px #dcecff32, 0 0 0 1px #ffffff42', offset: 0.28 },
+    { scale: 0.998, borderColor: '#4c5664', boxShadow: '0 4px 12px #0009', offset: 0.62 },
+    { scale: 1, borderColor: '#282828', boxShadow: '0 4px 9px #0008' },
+  ], { duration: 1150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+}
+
+function settleTimer(skipBell = false) {
   const remainingMs = remainingTime();
   if (timer.endsAt !== null && remainingMs === 0) {
     timer = { ...timer, remainingMs: 0, endsAt: null };
     if (timer.mode === 'focus') completedSessions = completedSessions === sessionTarget ? 1 : completedSessions + 1;
     saveTimer();
-    playTimerBell();
+    if (!skipBell) playTimerBell();
     syncTimerBell(true);
-    if (islandVisible && !reducedMotion.matches) {
-      island.animate([
-        { scale: 1, borderColor: '#282828' },
-        { scale: 1.018, borderColor: '#aaa', offset: 0.38 },
-        { scale: 1, borderColor: '#282828' },
-      ], { duration: 530, easing: 'ease-in-out' });
-    }
+    playCompletionWave(!islandVisible);
+    pulseIslandBorder();
   }
   return remainingMs;
 }
 
-function ringOffset(remainingMs) {
-  // Reserve the extra dash unit for the solid hover and completion states.
-  return (1 + 100 * remainingMs / timer.durationMs).toFixed(4);
+function setDialArc(circleEl, circumference, fraction) {
+  const f = Math.max(0, Math.min(1, fraction));
+  circleEl.style.strokeDasharray = `${circumference}`;
+  circleEl.style.strokeDashoffset = `${circumference * (1 - f)}`;
+}
+
+function setDialTip(tipEl, glowEl, radius, fraction) {
+  const angle = fraction * Math.PI * 2 - Math.PI / 2;
+  const x = DIAL_CX + Math.cos(angle) * radius;
+  const y = DIAL_CY + Math.sin(angle) * radius;
+  tipEl.setAttribute('cx', x.toFixed(2));
+  tipEl.setAttribute('cy', y.toFixed(2));
+  glowEl.setAttribute('cx', x.toFixed(2));
+  glowEl.setAttribute('cy', y.toFixed(2));
+}
+
+function updateDialTicks(ticks, activeFrac, isActive) {
+  for (const t of ticks) {
+    if (!isActive) {
+      t.el.style.stroke = t.isMajor ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.055)';
+      continue;
+    }
+    let d = Math.abs(t.frac - activeFrac);
+    if (d > 0.5) d = 1 - d;
+    const prox = Math.max(0, 1 - d / 0.12);
+    const base = t.isMajor ? 0.22 : 0.09;
+    const alpha = base + prox * (t.isMajor ? 0.55 : 0.30);
+    t.el.style.stroke = `rgba(255,255,255,${alpha.toFixed(3)})`;
+  }
+}
+
+function renderDialVisuals(remainingMs) {
+  const running = timer.endsAt !== null;
+  if (focusView === 'setup') {
+    const focusLap2 = dispFocusMin > 60.05;
+    const focusFrac = focusLap2 ? (dispFocusMin - 60) / 60 : dispFocusMin / 60;
+    focusOuterLap.dataset.visible = String(focusLap2);
+    setDialArc(focusOuterProgress, DIAL_OUTER_C, Math.max(0.015, focusFrac));
+    setDialTip(focusTipOuter, focusGlowOuter, DIAL_OUTER_R, focusFrac);
+    updateDialTicks(focusOuterTicks, focusFrac % 1, setupStep === 'focus');
+
+    const breakFrac = Math.max(0.015, Math.min(1, dispBreakMin / 30));
+    setDialArc(focusInnerProgress, DIAL_INNER_C, breakFrac);
+    setDialTip(focusTipInner, focusGlowInner, DIAL_INNER_R, breakFrac);
+    updateDialTicks(focusInnerTicks, breakFrac % 1, setupStep === 'break');
+  } else {
+    focusOuterLap.dataset.visible = 'false';
+    setDialArc(focusOuterProgress, DIAL_OUTER_C, dispTimerFrac);
+    setDialTip(focusTipOuter, focusGlowOuter, DIAL_OUTER_R, dispTimerFrac);
+    updateDialTicks(focusOuterTicks, dispTimerFrac % 1, running);
+  }
+}
+
+function stopDialLoop() {
+  if (dialFrame !== undefined) {
+    cancelAnimationFrame(dialFrame);
+    dialFrame = undefined;
+  }
+}
+
+function isFocusPanelVisible() {
+  return islandVisible && wantsExpanded && island.dataset.panel === 'panel-focus';
+}
+
+function tickDialLoop(now) {
+  dialFrame = undefined;
+  if (!isFocusPanelVisible()) return;
+  const dt = Math.min(0.05, Math.max(0.001, (now - dialLastTs) / 1000));
+  dialLastTs = now;
+
+  const remainingMs = remainingTime();
+  const running = timer.endsAt !== null;
+  const targetTimerFrac = timer.durationMs > 0 ? remainingMs / timer.durationMs : 0;
+
+  if (reducedMotion.matches) {
+    dispFocusMin = targetFocusMin;
+    dispBreakMin = targetBreakMin;
+    dispTimerFrac = targetTimerFrac;
+    renderDialVisuals(remainingMs);
+    if (running) {
+      dialFrame = requestAnimationFrame(tickDialLoop);
+    }
+    return;
+  }
+
+  const dragSmooth = 1 - Math.exp(-26 * dt);
+  const settleSmooth = 1 - Math.exp(-13 * dt);
+  const kFocus = dialDragging && dialDragRing === 'focus' ? dragSmooth : settleSmooth;
+  const kBreak = dialDragging && dialDragRing === 'break' ? dragSmooth : settleSmooth;
+
+  dispFocusMin += (targetFocusMin - dispFocusMin) * kFocus;
+  dispBreakMin += (targetBreakMin - dispBreakMin) * kBreak;
+  if (focusView === 'timer') {
+    const kTimer = running && Math.abs(targetTimerFrac - dispTimerFrac) < 0.02
+      ? 1
+      : 1 - Math.exp(-10 * dt);
+    dispTimerFrac += (targetTimerFrac - dispTimerFrac) * kTimer;
+  }
+
+  renderDialVisuals(remainingMs);
+
+  const needsMoreFrames = dialDragging
+    || (focusView === 'setup' && (Math.abs(targetFocusMin - dispFocusMin) > 0.02 || Math.abs(targetBreakMin - dispBreakMin) > 0.02))
+    || (focusView === 'timer' && (running || Math.abs(targetTimerFrac - dispTimerFrac) > 0.0015));
+
+  if (needsMoreFrames) {
+    dialFrame = requestAnimationFrame(tickDialLoop);
+  }
+}
+
+function ensureDialLoop() {
+  if (!isFocusPanelVisible()) {
+    stopDialLoop();
+    return;
+  }
+  if (dialFrame === undefined) {
+    dialLastTs = performance.now();
+    dialFrame = requestAnimationFrame(tickDialLoop);
+  }
+}
+
+function renderSessionPips(running) {
+  sessionPipsEl.innerHTML = '';
+  let restWidth = 54;
+  if (sessionTarget <= 6) {
+    for (let i = 0; i < sessionTarget; i++) {
+      const pip = document.createElement('span');
+      pip.className = 'session-pip';
+      pip.dataset.filled = String(i < completedSessions);
+      pip.dataset.current = String(i === completedSessions && running && timer.mode === 'focus');
+      sessionPipsEl.appendChild(pip);
+    }
+    restWidth = Math.max(28, sessionTarget * 5 + Math.max(0, sessionTarget - 1) * 5 + 20);
+  } else {
+    const ratio = document.createElement('span');
+    ratio.className = 'session-compact-ratio';
+    ratio.textContent = `${completedSessions} / ${sessionTarget}`;
+    sessionPipsEl.appendChild(ratio);
+    restWidth = 52;
+  }
+  sessionPill.style.setProperty('--pill-rest-w', `${restWidth}px`);
+  sessionPill.style.setProperty('--pill-open-w', `${Math.max(82, restWidth)}px`);
+}
+
+function bumpSetupNumber() {
+  clearTimeout(dialBumpTimeout);
+  setupNumber.setAttribute('data-bump', '');
+  dialBumpTimeout = setTimeout(() => setupNumber.removeAttribute('data-bump'), 110);
+}
+
+function syncSetupUI() {
+  setupStepLabel.textContent = setupStep === 'focus' ? 'Focus' : 'Break';
+  setupBarFocus.dataset.active = String(setupStep === 'focus');
+  setupBarFocus.dataset.done = String(setupStep === 'break');
+  setupBarBreak.dataset.active = String(setupStep === 'break');
+  setupNumber.textContent = setupStep === 'focus' ? String(draftFocusMinutes) : String(draftBreakMinutes);
+  if (setupStep === 'focus') {
+    setupQuiet.hidden = false;
+    setupQuiet.textContent = `Break ${draftBreakMinutes}m`;
+    setupBackPill.hidden = true;
+  } else {
+    setupQuiet.hidden = true;
+    setupBackPill.hidden = false;
+    setupBackPill.textContent = `Focus ${draftFocusMinutes}m`;
+  }
 }
 
 function scheduleTimerTick(remainingMs) {
   clearTimeout(timerTimeout);
-  const focusVisible = islandVisible && wantsExpanded && island.dataset.panel === 'panel-focus';
-  const animateRing = focusVisible && timer.endsAt !== null && !reducedMotion.matches;
-  if (!animateRing) {
-    ringMotion?.cancel();
-    ringMotion = undefined;
-  } else if (!ringMotion || Math.abs(ringMotion.effect.getTiming().duration - ringMotion.currentTime - remainingMs) > 150) {
-    ringMotion?.cancel();
-    ringMotion = focusStroke.animate([
-      { strokeDashoffset: `${ringOffset(remainingMs)}px` },
-      { strokeDashoffset: `${ringOffset(0)}px` },
-    ], { duration: remainingMs });
-  }
+  const focusVisible = isFocusPanelVisible();
+  if (focusVisible) ensureDialLoop();
+  else stopDialLoop();
   if (timer.endsAt === null) return;
   // No visible countdown needs a tick while another tab or fullscreen app is open.
   const countdownVisible = focusVisible || (islandVisible && !wantsExpanded);
@@ -1741,48 +2264,71 @@ function scheduleTimerTick(remainingMs) {
   timerTimeout = setTimeout(updateTimer, delay + 8);
 }
 
-function updateTimer() {
-  const remainingMs = settleTimer();
+function updateTimer(skipBell = false) {
+  const remainingMs = settleTimer(skipBell);
   const running = timer.endsAt !== null;
   const complete = remainingMs === 0;
   const otherMode = timer.mode === 'focus' ? 'break' : 'focus';
   const duration = timer.durationMs;
+  const isIdle = !running && remainingMs === duration;
   const action = running ? 'Pause' : !complete && remainingMs < duration ? 'Resume' : 'Start';
   const label = `${action} ${complete ? otherMode : timer.mode}`;
   const countdown = durationText(Math.ceil(remainingMs / 1000)).padStart(5, '0');
+
+  focusPanel.dataset.view = focusView;
+  focusPanel.dataset.step = setupStep;
+  focusPanel.dataset.running = String(running);
+  focusPanel.dataset.idle = String(isIdle);
+  focusModeSwitch.dataset.mode = timer.mode;
+
   if (focusTime.textContent !== countdown) focusTime.textContent = countdown;
-  const editLabel = `Edit ${timer.mode} duration, ${countdown} remaining`;
+  const editLabel = `Configure durations, ${countdown} remaining`;
   if (focusTimeButton.getAttribute('aria-label') !== editLabel) {
     focusTimeButton.setAttribute('aria-label', editLabel);
   }
-  focusRing.style.setProperty('--ring-offset', ringOffset(remainingMs));
-  focusRing.toggleAttribute('data-empty', !running && remainingMs === duration);
-  focusRing.toggleAttribute('data-complete', complete);
-  if (focusRing.dataset.running !== String(running)) focusRing.dataset.running = String(running);
-  if (focusRing.getAttribute('aria-label') !== label) focusRing.setAttribute('aria-label', label);
-  focusReset.disabled = !running && remainingMs === duration;
+  if (focusRingButton.getAttribute('aria-label') !== label) {
+    focusRingButton.setAttribute('aria-label', label);
+  }
+  focusReset.dataset.hidden = String(isIdle);
+  focusReset.disabled = isIdle;
+
   const counter = `${completedSessions}/${sessionTarget}`;
   if (focusSessions.textContent !== counter) {
     focusSessions.textContent = counter;
-    focusSessions.setAttribute('aria-label', `Edit focus sessions, ${completedSessions} of ${sessionTarget} completed`);
   }
-  sessionDec.disabled = completedSessions <= 0;
-  sessionInc.disabled = completedSessions >= sessionTarget;
-  sessionClear.hidden = editingSessions || completedSessions === 0;
+  sessionDec.disabled = sessionTarget <= 1;
+  sessionInc.disabled = sessionTarget >= 12;
+  renderSessionPips(running);
+  syncSetupUI();
 
-  const status = complete ? `${timer.mode === 'focus' ? 'Focus' : 'Break'} complete`
-    : (!running && remainingMs < duration ? 'Paused' : '');
+  const status = complete ? `${timer.mode === 'focus' ? 'Focus' : 'Break'} complete` : '';
   if (focusStatus.textContent !== status) focusStatus.textContent = status;
-  const hideCompact = !running && remainingMs === duration;
+
+  const compactFocusIcon = compactFocus.querySelector('i');
+  const hideCompact = isIdle;
   const paused = !running && !complete && !hideCompact;
   const pauseChanged = compactFocus.hasAttribute('data-paused') !== paused;
-  if (pauseChanged) {
-    compactFocus.toggleAttribute('data-paused', paused);
-    compactFocus.querySelector('i').className = paused ? 'icon icon-pause' : 'icon icon-timer';
-  }
-  const compactText = complete ? status : countdown;
-  if (pauseChanged || compactFocus.hidden !== hideCompact || compactFocusText.textContent !== compactText) {
-    compactFocus.dataset.label = paused ? `Paused, ${countdown}` : '';
+  if (pauseChanged) compactFocus.toggleAttribute('data-paused', paused);
+  const compactIconClass = paused
+    ? 'icon icon-pause'
+    : complete
+      ? 'icon icon-circle-check'
+      : timer.mode === 'break'
+        ? 'icon icon-coffee'
+        : 'icon icon-timer';
+  const iconChanged = compactFocusIcon.className !== compactIconClass;
+  if (iconChanged) compactFocusIcon.className = compactIconClass;
+  const compactText = complete ? counter : countdown;
+  const compactLabel = paused
+    ? `Paused, ${countdown}`
+    : complete
+      ? `${status}, ${completedSessions} of ${sessionTarget} sessions`
+      : timer.mode === 'break'
+        ? `Break, ${countdown}`
+        : '';
+  if (pauseChanged || iconChanged || compactFocus.hidden !== hideCompact
+    || compactFocusText.textContent !== compactText || compactFocus.dataset.label !== compactLabel) {
+    compactFocus.dataset.label = compactLabel;
     compactFocus.hidden = hideCompact;
     compactFocusText.textContent = compactText;
     updateCompactDetails();
@@ -1792,166 +2338,259 @@ function updateTimer() {
     const pressed = String(button.dataset.mode === timer.mode);
     if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
   }
+
+  if (focusView === 'timer' && !isFocusPanelVisible()) {
+    dispTimerFrac = duration > 0 ? remainingMs / duration : 0;
+  }
+  renderDialVisuals(remainingMs);
   scheduleTimerTick(remainingMs);
 }
 
 function resetTimer(mode = timer.mode) {
   settleTimer();
-  unwindMotion?.cancel();
   timer = newTimer(mode);
   syncTimerBell();
   saveTimer();
   updateTimer();
 }
 
-function finishDurationEdit(save, restoreFocus) {
-  if (!editingMode) return;
-  const mode = editingMode;
-  const rawMinutes = durationInput.value.trim();
-  const minutes = /^\d{1,3}$/.test(rawMinutes) ? validMinutes(Number(rawMinutes), mode) : null;
-  if (save && minutes === null && restoreFocus) {
-    durationFeedback.textContent = `Enter 1 to ${durationLimit[mode]} minutes`;
-    durationFeedback.hidden = false;
-    durationInput.setAttribute('aria-invalid', 'true');
-    durationInput.select();
-    return;
+function enterFocusSetup(initialStep = 'focus') {
+  const remainingMs = settleTimer();
+  if (timer.endsAt !== null) {
+    timer.remainingMs = remainingMs;
+    timer.endsAt = null;
+    syncTimerBell();
+    saveTimer();
   }
-
-  editingMode = undefined;
-  durationInput.blur();
-  durationInput.removeAttribute('aria-invalid');
-  durationFeedback.hidden = true;
-  durationEditor.hidden = true;
-  focusTimeButton.hidden = false;
-
-  if (save && minutes !== null && minutes !== durationMinutes[mode]) {
-    durationMinutes[mode] = minutes;
-    localStorage.setItem(durationKey, JSON.stringify(durationMinutes));
-    if (timer.mode === mode && settleTimer() > 0) {
-      focusRing.toggleAttribute('data-resetting', focusRing.matches(':hover'));
-      resetTimer(mode);
-    }
-  }
-  if (restoreFocus) focusTimeButton.focus({ preventScroll: true });
+  draftFocusMinutes = durationMinutes.focus;
+  draftBreakMinutes = durationMinutes.break;
+  targetFocusMin = draftFocusMinutes;
+  targetBreakMin = draftBreakMinutes;
+  dispFocusMin = draftFocusMinutes;
+  dispBreakMin = initialStep === 'break' ? 0.2 : draftBreakMinutes;
+  setupStep = initialStep;
+  focusView = 'setup';
+  updateTimer();
+  ensureDialLoop();
 }
 
-focusTimeButton.addEventListener('click', () => {
-  editingMode = timer.mode;
-  durationInput.max = durationLimit[editingMode];
-  durationInput.value = durationMinutes[editingMode];
-  durationInput.setAttribute('aria-label',
-    `${editingMode === 'focus' ? 'Focus' : 'Break'} duration in minutes`);
-  focusTimeButton.hidden = true;
-  durationEditor.hidden = false;
-  durationInput.focus({ preventScroll: true });
-  durationInput.select();
-});
-
-durationInput.addEventListener('input', () => {
-  durationInput.removeAttribute('aria-invalid');
-  durationFeedback.hidden = true;
-});
-durationInput.addEventListener('blur', () => finishDurationEdit(true, false));
-durationInput.addEventListener('keydown', (event) => {
-  if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
-  event.preventDefault();
-  event.stopPropagation();
-  finishDurationEdit(event.key === 'Enter', true);
-});
-
-function finishSessionEdit(save, restoreFocus) {
-  if (!editingSessions) return;
-  const parts = sessionInput.value.match(/^\s*(\d{1,2})\s*\/\s*(\d{1,2})\s*$/);
-  const completed = Number(parts?.[1]);
-  const target = Number(parts?.[2]);
-  const valid = target >= 1 && target <= 12 && completed >= 0 && completed <= target;
-  if (save && !valid && restoreFocus) {
-    sessionInput.setAttribute('aria-invalid', 'true');
-    durationFeedback.textContent = 'Use completed/target, max 12';
-    durationFeedback.hidden = false;
-    sessionInput.select();
-    return;
+function exitFocusSetup(commitAndStart) {
+  localStorage.setItem(configuredKey, '1');
+  if (commitAndStart) {
+    durationMinutes.focus = draftFocusMinutes;
+    durationMinutes.break = draftBreakMinutes;
+    localStorage.setItem(durationKey, JSON.stringify(durationMinutes));
+    dispTimerFrac = dispFocusMin > 60 ? (dispFocusMin - 60) / 60 : dispFocusMin / 60;
+    timer = newTimer('focus');
+    timer.endsAt = Date.now() + timer.remainingMs;
+    focusView = 'timer';
+    saveTimer();
+    syncTimerBell();
+    updateTimer();
+    ensureDialLoop();
+  } else {
+    focusView = 'timer';
+    updateTimer();
+    ensureDialLoop();
   }
+}
 
-  editingSessions = false;
-  sessionInput.blur();
-  sessionInput.hidden = true;
-  sessionInput.removeAttribute('aria-invalid');
-  focusSessions.hidden = false;
-  sessionDec.hidden = false;
-  sessionInc.hidden = false;
-  sessionClear.hidden = completedSessions === 0;
-  durationFeedback.hidden = true;
-  if (save && valid) {
-    settleTimer();
-    completedSessions = completed;
-    sessionTarget = target;
+function adjustSessionTarget(nextTarget, button) {
+  settleTimer();
+  const clamped = Math.max(1, Math.min(12, nextTarget));
+  if (clamped !== sessionTarget) {
+    sessionTarget = clamped;
+    if (completedSessions > sessionTarget) completedSessions = sessionTarget;
     saveTimer();
     updateTimer();
   }
-  if (restoreFocus) focusSessions.focus({ preventScroll: true });
+  if (button) button.blur();
 }
 
-function adjustCompletedSessions(nextValue, button) {
+function resetCompletedSessions(button) {
   settleTimer();
-  const clamped = Math.max(0, Math.min(sessionTarget, nextValue));
-  if (clamped === completedSessions) return;
-  completedSessions = clamped;
-  saveTimer();
-  updateTimer();
-  if (button && button.matches(':focus-visible') === false) button.blur();
+  if (completedSessions !== 0) {
+    completedSessions = 0;
+    saveTimer();
+    updateTimer();
+  }
+  if (button) button.blur();
 }
 
 sessionDec.addEventListener('click', (event) => {
-  adjustCompletedSessions(completedSessions - 1, event.detail > 0 ? sessionDec : null);
+  adjustSessionTarget(sessionTarget - 1, event.detail > 0 ? sessionDec : null);
 });
 sessionInc.addEventListener('click', (event) => {
-  adjustCompletedSessions(completedSessions + 1, event.detail > 0 ? sessionInc : null);
+  adjustSessionTarget(sessionTarget + 1, event.detail > 0 ? sessionInc : null);
 });
-sessionClear.addEventListener('click', (event) => {
-  adjustCompletedSessions(0, event.detail > 0 ? sessionClear : null);
+sessionPill.addEventListener('contextmenu', (event) => {
+  event.preventDefault();
+  resetCompletedSessions(null);
 });
 
-focusSessions.addEventListener('click', () => {
-  editingSessions = true;
-  sessionInput.value = `${completedSessions}/${sessionTarget}`;
-  focusSessions.hidden = true;
-  sessionDec.hidden = true;
-  sessionInc.hidden = true;
-  sessionClear.hidden = true;
-  sessionInput.hidden = false;
-  sessionInput.focus({ preventScroll: true });
-  sessionInput.select();
+focusTimeButton.addEventListener('click', (event) => {
+  enterFocusSetup('focus');
+  if (event.detail > 0) focusTimeButton.blur();
 });
-focusSessions.addEventListener('contextmenu', (event) => {
-  event.preventDefault();
-  adjustCompletedSessions(0, null);
-});
-sessionInput.addEventListener('input', () => {
-  sessionInput.removeAttribute('aria-invalid');
-  durationFeedback.hidden = true;
-});
-sessionInput.addEventListener('blur', () => finishSessionEdit(true, false));
-sessionInput.addEventListener('keydown', (event) => {
-  if (event.isComposing || (event.key !== 'Enter' && event.key !== 'Escape')) return;
-  event.preventDefault();
-  event.stopPropagation();
-  finishSessionEdit(event.key === 'Enter', true);
+
+setupBackPill.addEventListener('click', (event) => {
+  setupStep = 'focus';
+  targetFocusMin = draftFocusMinutes;
+  updateTimer();
+  ensureDialLoop();
+  if (event.detail > 0) setupBackPill.blur();
 });
 
 for (const button of modeButtons) {
-  button.addEventListener('click', () => {
+  button.addEventListener('click', (event) => {
     if (timer.mode !== button.dataset.mode) resetTimer(button.dataset.mode);
+    if (event.detail > 0) button.blur();
   });
 }
 
-focusRing.addEventListener('pointerleave', () => focusRing.removeAttribute('data-resetting'));
-focusRing.addEventListener('click', () => {
+function dialPointerAngleAndDist(event) {
+  const rect = focusRing.getBoundingClientRect();
+  const cx = rect.left + rect.width / 2;
+  const cy = rect.top + rect.height / 2;
+  const dx = event.clientX - cx;
+  const dy = event.clientY - cy;
+  const dist = Math.hypot(dx, dy);
+  const angle = (Math.atan2(dy, dx) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2);
+  return { angle, dist };
+}
+
+function magneticDialValue(val, stepSize) {
+  const nearest = Math.round(val / stepSize) * stepSize;
+  const diff = val - nearest;
+  const pull = Math.abs(diff) < stepSize * 0.28 ? diff * 0.45 : diff;
+  return nearest + pull;
+}
+
+focusRing.addEventListener('pointerdown', (event) => {
+  if (focusView !== 'setup' || event.button !== 0) return;
+  event.preventDefault();
+  const { angle, dist } = dialPointerAngleAndDist(event);
+  if (setupStep === 'break' && dist > 51) {
+    setupStep = 'focus';
+  }
+  dialDragRing = setupStep;
+  dialDragging = true;
+  dialLastAngle = angle;
+
+  if (dialDragRing === 'focus') {
+    const clickMin = (angle / (Math.PI * 2)) * 60;
+    dialRawMinutes = draftFocusMinutes > 60 ? Math.min(120, 60 + clickMin) : Math.max(1, clickMin);
+    const snap = event.shiftKey ? 1 : 5;
+    const next = Math.max(snap, Math.min(120, Math.round(dialRawMinutes / snap) * snap));
+    targetFocusMin = magneticDialValue(dialRawMinutes, snap);
+    if (next !== draftFocusMinutes) {
+      draftFocusMinutes = next;
+      bumpSetupNumber();
+    }
+    focusTipOuter.dataset.active = 'true';
+    focusGlowOuter.dataset.active = 'true';
+  } else {
+    dialRawMinutes = Math.max(1, (angle / (Math.PI * 2)) * 30);
+    const next = Math.max(1, Math.min(30, Math.round(dialRawMinutes)));
+    targetBreakMin = dialRawMinutes;
+    if (next !== draftBreakMinutes) {
+      draftBreakMinutes = next;
+      bumpSetupNumber();
+    }
+    focusTipInner.dataset.active = 'true';
+    focusGlowInner.dataset.active = 'true';
+  }
+
+  focusRing.dataset.dragging = 'true';
+  try { focusRing.setPointerCapture(event.pointerId); } catch {}
+  updateTimer();
+  ensureDialLoop();
+});
+
+focusRing.addEventListener('pointermove', (event) => {
+  if (!dialDragging) return;
+  const { angle } = dialPointerAngleAndDist(event);
+  let delta = angle - dialLastAngle;
+  if (delta > Math.PI) delta -= Math.PI * 2;
+  if (delta < -Math.PI) delta += Math.PI * 2;
+  dialLastAngle = angle;
+
+  if (dialDragRing === 'focus') {
+    const snap = event.shiftKey ? 1 : 5;
+    dialRawMinutes = Math.max(snap, Math.min(120, dialRawMinutes + (delta / (Math.PI * 2)) * 60));
+    targetFocusMin = magneticDialValue(dialRawMinutes, snap);
+    const next = Math.max(snap, Math.min(120, Math.round(dialRawMinutes / snap) * snap));
+    if (next !== draftFocusMinutes) {
+      draftFocusMinutes = next;
+      bumpSetupNumber();
+      syncSetupUI();
+    }
+  } else {
+    dialRawMinutes = Math.max(1, Math.min(30, dialRawMinutes + (delta / (Math.PI * 2)) * 30));
+    targetBreakMin = dialRawMinutes;
+    const next = Math.max(1, Math.min(30, Math.round(dialRawMinutes)));
+    if (next !== draftBreakMinutes) {
+      draftBreakMinutes = next;
+      bumpSetupNumber();
+      syncSetupUI();
+    }
+  }
+  ensureDialLoop();
+});
+
+function finishDialDrag(event) {
+  if (!dialDragging) return;
+  dialDragging = false;
+  focusRing.dataset.dragging = 'false';
+  focusTipOuter.dataset.active = 'false';
+  focusGlowOuter.dataset.active = 'false';
+  focusTipInner.dataset.active = 'false';
+  focusGlowInner.dataset.active = 'false';
+  if (event && focusRing.hasPointerCapture(event.pointerId)) {
+    try { focusRing.releasePointerCapture(event.pointerId); } catch {}
+  }
+
+  const completedRing = dialDragRing;
+  dialDragRing = null;
+
+  if (completedRing === 'focus') {
+    targetFocusMin = draftFocusMinutes;
+    dispBreakMin = 0.2;
+    targetBreakMin = draftBreakMinutes;
+    setupStep = 'break';
+    updateTimer();
+    ensureDialLoop();
+  } else if (completedRing === 'break') {
+    targetBreakMin = draftBreakMinutes;
+    exitFocusSetup(true);
+  }
+  if (!pointerInside && wantsExpanded) scheduleCollapse();
+}
+
+focusRing.addEventListener('pointerup', finishDialDrag);
+focusRing.addEventListener('pointercancel', finishDialDrag);
+
+focusRing.addEventListener('wheel', (event) => {
+  if (focusView !== 'setup') return;
+  event.preventDefault();
+  const dir = event.deltaY < 0 ? 1 : -1;
+  if (setupStep === 'focus') {
+    const inc = event.shiftKey ? 1 : 5;
+    draftFocusMinutes = Math.max(inc, Math.min(120, draftFocusMinutes + dir * inc));
+    targetFocusMin = draftFocusMinutes;
+  } else {
+    draftBreakMinutes = Math.max(1, Math.min(30, draftBreakMinutes + dir));
+    targetBreakMin = draftBreakMinutes;
+  }
+  bumpSetupNumber();
+  syncSetupUI();
+  ensureDialLoop();
+}, { passive: false });
+
+focusRingButton.addEventListener('click', (event) => {
+  if (focusView !== 'timer') return;
+  localStorage.setItem(configuredKey, '1');
   const remainingMs = settleTimer();
-  const startUnwind = timer.endsAt === null && focusRing.matches(':hover') && !reducedMotion.matches
-    && !focusRing.hasAttribute('data-resetting');
-  const fromOffset = startUnwind ? getComputedStyle(focusStroke).strokeDashoffset : null;
-  unwindMotion?.cancel();
   if (timer.endsAt !== null) {
     timer.remainingMs = remainingMs;
     timer.endsAt = null;
@@ -1962,26 +2601,43 @@ focusRing.addEventListener('click', () => {
   saveTimer();
   updateTimer();
   syncTimerBell();
-  if (fromOffset !== null) {
-    const left = remainingTime();
-    const duration = Math.min(350, left);
-    const target = ringOffset(left - duration);
-    unwindMotion = focusStroke.animate([
-      { strokeDashoffset: fromOffset },
-      { strokeDashoffset: `${target}px` },
-    ], { duration, easing: 'ease-in-out' });
-  }
-  if (!reducedMotion.matches) {
-    pressMotion?.cancel();
-    pressMotion = focusRing.animate([
-      { scale: 1 },
-      { scale: 0.92, offset: 0.3 },
-      { scale: 1.015, offset: 0.75 },
-      { scale: 1 },
-    ], { duration: 210, easing: 'ease-out' });
+  if (event.detail > 0) focusRingButton.blur();
+});
+
+focusReset.addEventListener('click', (event) => {
+  resetTimer();
+  if (event.detail > 0) focusReset.blur();
+});
+
+document.addEventListener('keydown', (event) => {
+  if (focusView !== 'setup' || !isFocusPanelVisible() || event.isComposing) return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    if (setupStep === 'focus') {
+      dispBreakMin = 0.2;
+      targetBreakMin = draftBreakMinutes;
+      setupStep = 'break';
+      updateTimer();
+      ensureDialLoop();
+    } else {
+      exitFocusSetup(true);
+    }
+  } else if (event.key === 'ArrowUp' || event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === 'ArrowLeft') {
+    event.preventDefault();
+    const dir = event.key === 'ArrowUp' || event.key === 'ArrowRight' ? 1 : -1;
+    if (setupStep === 'focus') {
+      const inc = event.shiftKey ? 1 : 5;
+      draftFocusMinutes = Math.max(inc, Math.min(120, draftFocusMinutes + dir * inc));
+      targetFocusMin = draftFocusMinutes;
+    } else {
+      draftBreakMinutes = Math.max(1, Math.min(30, draftBreakMinutes + dir));
+      targetBreakMin = draftBreakMinutes;
+    }
+    bumpSetupNumber();
+    syncSetupUI();
+    ensureDialLoop();
   }
 });
-focusReset.addEventListener('click', () => resetTimer());
 
 const todoKey = 'island.todos';
 const savedTasks = readSaved(todoKey);
@@ -2319,7 +2975,13 @@ if (timer.endsAt !== null) {
   desktopWindow.scheduleTimer?.(timer.endsAt);
   syncTimerBell();
 }
-desktopWindow.onTimerFire?.(() => updateTimer());
+desktopWindow.onTimerFire?.((info) => updateTimer(Boolean(info?.alarmPlayed)));
+desktopWindow.onCompletionWave?.((info) => {
+  const hiddenMode = Boolean(info?.hidden);
+  if (info?.playSound) playTimerBell();
+  if ((info?.playSound || info?.animateBorder) && !hiddenMode) pulseIslandBorder();
+  playCompletionWave(hiddenMode);
+});
 reducedMotion.addEventListener('change', () => {
   updateTimer();
   updateBrowserProgress();

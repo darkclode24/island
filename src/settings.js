@@ -12,6 +12,7 @@ const positionGroup = document.getElementById('horizontal-position');
 const positionHint = document.getElementById('position-hint');
 const topOffsetGroup = document.getElementById('top-offset');
 const visibilityStatus = document.getElementById('visibility-status');
+const testPulseBtn = document.getElementById('test-pulse');
 const toggleIslandBtn = document.getElementById('toggle-island');
 
 const defaultShortcutHint = 'Global key combo to toggle Island';
@@ -216,6 +217,10 @@ topOffsetGroup.addEventListener('click', async (event) => {
   if (!button) return;
   const state = await api.setSetting('topOffset', Number(button.dataset.offset));
   if (state) render(state);
+});
+
+testPulseBtn.addEventListener('click', () => {
+  api.testPulse();
 });
 
 toggleIslandBtn.addEventListener('click', async () => {

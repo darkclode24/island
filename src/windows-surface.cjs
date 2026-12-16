@@ -16,7 +16,12 @@ function readNativeHwnd(window) {
   return handle.readUInt32LE(0).toString();
 }
 
-function watchWindowsSurface(window, { onFullscreenChange, onRestored, initialUserHidden = false } = {}) {
+function watchWindowsSurface(window, {
+  onFullscreenChange,
+  onPointerBusyChange,
+  onRestored,
+  initialUserHidden = false,
+} = {}) {
   if (process.platform !== 'win32') return null;
 
   const shell = path.join(process.env.SystemRoot || 'C:\\Windows',
@@ -27,6 +32,7 @@ function watchWindowsSurface(window, { onFullscreenChange, onRestored, initialUs
   let output;
   let restartTimer;
   let stopped = false;
+  let ready = false;
   let userHidden = Boolean(initialUserHidden);
 
   function sendCommand(line) {
@@ -61,12 +67,17 @@ function watchWindowsSurface(window, { onFullscreenChange, onRestored, initialUs
     output = createInterface({ input: child.stdout });
     output.on('line', (line) => {
       if (stopped) return;
-      if (line === 'fullscreen:1') onFullscreenChange?.(true);
+      if (line === 'ready') ready = true;
+      else if (line === 'fullscreen:1') onFullscreenChange?.(true);
       else if (line === 'fullscreen:0') onFullscreenChange?.(false);
+      else if (line === 'pointer-busy:1') onPointerBusyChange?.(true);
+      else if (line === 'pointer-busy:0') onPointerBusyChange?.(false);
       else if (line === 'restored') onRestored?.();
     });
     const scheduleRestart = () => {
+      ready = false;
       cleanupChild();
+      onPointerBusyChange?.(false);
       if (stopped || window.isDestroyed()) return;
       clearTimeout(restartTimer);
       restartTimer = setTimeout(start, 1000);
@@ -85,6 +96,21 @@ function watchWindowsSurface(window, { onFullscreenChange, onRestored, initialUs
       if (userHidden === next) return;
       userHidden = next;
       sendCommand(next ? 'hidden:1' : 'hidden:0');
+    },
+    preloadChime(wavPath) {
+      if (!wavPath || !child || child.killed || !child.stdin?.writable) return false;
+      sendCommand(`preload-chime:${wavPath}`);
+      return true;
+    },
+    warmChime(wavPath) {
+      if (!wavPath || !child || child.killed || !child.stdin?.writable) return false;
+      sendCommand(`warm-chime:${wavPath}`);
+      return true;
+    },
+    playChime(wavPath) {
+      if (!ready || !wavPath || !child || child.killed || !child.stdin?.writable) return false;
+      sendCommand(`chime:${wavPath}`);
+      return true;
     },
     stop() {
       if (stopped) return;

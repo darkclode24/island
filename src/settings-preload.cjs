@@ -5,6 +5,7 @@ contextBridge.exposeInMainWorld('islandSettings', {
   setShortcut: (accelerator) => ipcRenderer.invoke('settings:set-shortcut', accelerator),
   setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value),
   toggleIsland: () => ipcRenderer.invoke('settings:toggle-island'),
+  testPulse: () => ipcRenderer.send('settings:test-pulse'),
   close: () => ipcRenderer.send('settings:close'),
   onState: (listener) => {
     const handler = (_event, state) => listener(state);
