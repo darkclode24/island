@@ -8,6 +8,8 @@ const compact = document.querySelector('.compact');
 const expandedView = byId('expanded');
 const expandButton = byId('expand');
 const compactEvent = byId('compact-event');
+const compactEventTime = byId('compact-event-time');
+const compactEventTitle = byId('compact-event-title');
 const calendarOverlay = byId('calendar-overlay');
 const monthlyWindow = byId('monthly-window');
 const tabs = [...document.querySelectorAll('.tabs [role="tab"]')];
@@ -29,7 +31,6 @@ let hideTransitionHandler;
 let pointerRegionFrame;
 let lastPointerSignature = '';
 let clockTimeout;
-let dialDragging = false;
 let timerTimeout;
 let lastCompactLabel = '';
 let draggingIsland = false;
@@ -37,26 +38,15 @@ let suppressClickUntil = 0;
 let dragCandidate = null;
 
 function measureCompactWidth() {
-  if (compactTasksText.style.maxWidth && compact.offsetWidth + 2 === compactWidth
-    && compact.offsetHeight + 2 === compactHeight) return;
-  // Balance wraps the lines but leaves the text box at its full available width.
-  // Fit the pill to the longest rendered line, including during the entrance scale.
-  if (compactTasksText.offsetHeight > 20) {
-    compactTasksText.style.maxWidth = '';
-    const lines = document.createRange();
-    lines.selectNodeContents(compactTasksText);
-    const scale = compactTasksText.getBoundingClientRect().width / compactTasksText.offsetWidth;
-    // offsetWidth rounds to whole CSS pixels. Leave one pixel for fractional glyphs.
-    compactTasksText.style.maxWidth = `${Math.ceil(lines.getBoundingClientRect().width / scale) + 1}px`;
-  }
   const width = compact.offsetWidth + 2;
   const height = compact.offsetHeight + 2;
   if (width === compactWidth && height === compactHeight) return;
   compactWidth = width;
   compactHeight = height;
-  island.style.setProperty('--compact-width', `${width}px`);
-  island.style.setProperty('--compact-height', `${height}px`);
+  hoverZone.style.setProperty('--compact-width', `${width}px`);
+  hoverZone.style.setProperty('--compact-height', `${height}px`);
   if (!desktopWindow.fixedBounds && !wantsExpanded) fitCompactWindow();
+  sendPointerRegion();
 }
 
 async function fitCompactWindow() {
@@ -148,6 +138,10 @@ function collapseIsland(manual = false) {
 
 function tabAtPointer(x) {
   if (!Number.isFinite(x)) return;
+  if (!compactBrowser.hidden) {
+    const orbRect = compactBrowser.getBoundingClientRect();
+    if (x >= orbRect.left - 3.5 && x <= orbRect.right + 3.5) return byId('tab-media');
+  }
   const segments = [...expandButton.children].filter((item) => !item.hidden);
   const segment = segments.find((item) => x <= item.getBoundingClientRect().right + 3.5) ?? segments.at(-1);
   if (segment === compactEvent) showMonth(keyDate(compactEvent.dataset.date));
@@ -175,7 +169,7 @@ function scheduleCollapse() {
 }
 
 function isEditing() {
-  return draggingIsland || dialDragging || !calendarOverlay.hidden || (document.hasFocus()
+  return draggingIsland || !calendarOverlay.hidden || (document.hasFocus()
     && document.activeElement.matches('#todo-input, #event-input, .inline-edit'));
 }
 
@@ -209,8 +203,10 @@ function surfaceBounds(element, radius) {
 function flushPointerRegion() {
   pointerRegionFrame = undefined;
   if (!desktopWindow.fixedBounds || !desktopWindow.setPointerRegion) return;
-  const main = surfaceBounds(island, wantsExpanded ? 23 : 19);
-  const companion = monthlyWindow.hasAttribute('data-visible') ? surfaceBounds(monthlyWindow, 23) : undefined;
+  const main = surfaceBounds(island, wantsExpanded ? 23 : 17);
+  const companion = wantsExpanded
+    ? (monthlyWindow.hasAttribute('data-visible') ? surfaceBounds(monthlyWindow, 23) : undefined)
+    : (!compactBrowser.hidden ? surfaceBounds(compactBrowser, 17) : undefined);
   const sig = `${Math.round(main.x)},${Math.round(main.y)},${Math.round(main.width)},${Math.round(main.height)},${main.radius},${wantsExpanded ? 1 : 0}|${companion ? `${Math.round(companion.x)},${Math.round(companion.y)},${Math.round(companion.width)},${Math.round(companion.height)}` : ''}`;
   if (sig === lastPointerSignature) return;
   lastPointerSignature = sig;
@@ -426,9 +422,9 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     setMonthPickerOpen(false);
     calendarMonthButton.focus({ preventScroll: true });
-  } else if (focusView === 'setup' && island.dataset.panel === 'panel-focus') {
+  } else if (focusView === 'settings' && island.dataset.panel === 'panel-focus') {
     event.preventDefault();
-    exitFocusSetup(false);
+    closeFocusSettings(false);
   } else collapseIsland(true);
 });
 
@@ -481,9 +477,15 @@ const browserPlay = byId('browser-play');
 const browserPrevious = byId('browser-previous');
 const browserNext = byId('browser-next');
 const compactBrowser = byId('compact-browser');
+const compactBrowserTitleWrap = byId('compact-browser-title-wrap');
 const compactBrowserTitle = byId('compact-browser-title');
 const waveBars = [...browserPlayer.querySelectorAll('.media-wave span')];
 const miniBars = [...compactBrowser.querySelectorAll('.mini-wave span')];
+compactBrowser.addEventListener('click', (event) => {
+  if (Date.now() < suppressClickUntil) return;
+  expandIsland(event.detail === 0, byId('tab-media'));
+  if (event.detail > 0) compactBrowser.blur();
+});
 let pendingPlayback;
 let playbackTimeout;
 let iconMotion;
@@ -507,14 +509,20 @@ function syncMediaPanelOpen() {
 }
 
 function updateCompactDetails() {
-  compactBrowser.hidden = !browserMedia;
-  const visibleStatus = [...expandButton.children].filter((item) => !item.hidden)
+  const hasMedia = Boolean(browserMedia);
+  const orbChanged = compactBrowser.hidden !== !hasMedia;
+  compactBrowser.hidden = !hasMedia;
+  const hasOtherDetail = !compactFocus.hidden || !compactTasks.hidden || !compactEvent.hidden;
+  compactBrowserTitleWrap.hidden = !hasMedia || hasOtherDetail;
+  expandButton.dataset.idle = String(!hasOtherDetail && compactBrowserTitleWrap.hidden);
+  const visibleStatus = [...expandButton.children, compactBrowser].filter((item) => item && !item.hidden)
     .map((item) => (item.dataset.label || item.textContent).trim()).filter(Boolean);
   const label = ['Expand Island', ...visibleStatus].join('. ');
   if (label !== lastCompactLabel) {
     lastCompactLabel = label;
     expandButton.setAttribute('aria-label', label);
   }
+  if (orbChanged) sendPointerRegion();
 }
 
 function mediaTimeText(seconds) {
@@ -1025,7 +1033,9 @@ function updateReminder(now) {
   if (compactEvent.hidden && lastReminderMinute === date + time) return;
   compactEvent.dataset.date = date;
   const suffix = due.length > 1 ? ` +${due.length - 1}` : '';
-  compactEvent.querySelector('span').textContent = `${time} ${next.title}${suffix}`;
+  compactEventTime.textContent = time;
+  compactEventTitle.textContent = `${next.title}${suffix}`;
+  compactEvent.dataset.label = `${time} ${next.title}${suffix}`;
   if (!compactEvent.hidden) return;
   lastReminderMinute = date + time;
   compactEvent.hidden = false;
@@ -1547,7 +1557,6 @@ renderCalendar();
 
 const timerKey = 'island.timer';
 const durationKey = 'island.timer.durations';
-const configuredKey = 'island.timer.configured';
 const defaultMinutes = { focus: 25, break: 5 };
 const durationLimit = { focus: 120, break: 30 };
 const savedDurations = readSaved(durationKey);
@@ -1556,36 +1565,36 @@ const durationMinutes = {
   break: validMinutes(savedDurations?.break, 'break') ?? defaultMinutes.break,
 };
 const focusPanel = byId('panel-focus');
+const focusTimerLayer = byId('focus-timer-layer');
+const focusSettingsLayer = byId('focus-settings-layer');
 const focusModeSwitch = byId('focus-mode-switch');
-const focusTimeButton = byId('focus-time-button');
 const focusTime = byId('focus-time');
-const focusRing = byId('focus-ring');
-const focusRingButton = byId('focus-ring-button');
-const focusOuterProgress = byId('focus-outer-progress');
-const focusOuterLap = byId('focus-outer-lap');
-const focusInnerProgress = byId('focus-inner-progress');
-const focusTipOuter = byId('focus-tip-outer');
-const focusGlowOuter = byId('focus-glow-outer');
-const focusTipInner = byId('focus-tip-inner');
-const focusGlowInner = byId('focus-glow-inner');
-const focusOuterTicksEl = byId('focus-outer-ticks');
-const focusInnerTicksEl = byId('focus-inner-ticks');
-const setupStepLabel = byId('setup-step-label');
-const setupBarFocus = byId('setup-bar-focus');
-const setupBarBreak = byId('setup-bar-break');
-const setupNumber = byId('setup-number');
-const setupQuiet = byId('setup-quiet');
-const setupBackPill = byId('setup-back-pill');
-const sessionPill = byId('session-pill');
+const focusToggle = byId('focus-toggle');
+const focusReset = byId('focus-reset');
+const focusStatus = byId('focus-status');
+const focusProgressFill = byId('focus-progress-fill');
 const sessionPipsEl = byId('session-pips');
 const focusSessions = byId('focus-sessions');
+const focusSettingsBtn = byId('focus-settings-btn');
+const focusSettingsDone = byId('focus-settings-done');
+const settingRowFocus = byId('setting-row-focus');
+const settingRowBreak = byId('setting-row-break');
+const settingRowSessions = byId('setting-row-sessions');
+const focusDurDec = byId('focus-dur-dec');
+const focusDurInc = byId('focus-dur-inc');
+const focusDurVal = byId('focus-dur-val');
+const breakDurDec = byId('break-dur-dec');
+const breakDurInc = byId('break-dur-inc');
+const breakDurVal = byId('break-dur-val');
 const sessionDec = byId('session-dec');
 const sessionInc = byId('session-inc');
-const focusStatus = byId('focus-status');
-const focusReset = byId('focus-reset');
+const sessionTargetVal = byId('session-target-val');
+const sessionClear = byId('session-clear');
 const compactFocus = byId('compact-focus');
-const compactFocusIcon = compactFocus.querySelector('i');
-const compactFocusText = compactFocus.querySelector('span');
+const compactFocusIcon = byId('compact-focus-icon');
+const compactFocusRing = byId('compact-focus-ring');
+const compactFocusProgress = byId('compact-focus-progress');
+const compactFocusBreakArc = byId('compact-focus-break-arc');
 const modeButtons = [...document.querySelectorAll('.focus-mode-switch [data-mode]')];
 let toneContext;
 let bellSetupTimeout;
@@ -1597,51 +1606,11 @@ let completedSessions = Number.isSafeInteger(savedTimer?.completedSessions) && s
   ? savedTimer.completedSessions : 0;
 if (completedSessions > sessionTarget) completedSessions = (completedSessions - 1) % sessionTarget + 1;
 
-const DIAL_OUTER_R = 61;
-const DIAL_INNER_R = 42;
-const DIAL_OUTER_C = 2 * Math.PI * DIAL_OUTER_R;
-const DIAL_INNER_C = 2 * Math.PI * DIAL_INNER_R;
-const DIAL_CX = 70;
-const DIAL_CY = 70;
-
-const hasConfiguredTimer = Boolean(localStorage.getItem(configuredKey) || savedTimer || savedDurations);
-let focusView = hasConfiguredTimer ? 'timer' : 'setup';
-let setupStep = 'focus';
+const COMPACT_RING_C = 2 * Math.PI * 6;
+let focusView = 'timer';
 let draftFocusMinutes = durationMinutes.focus;
 let draftBreakMinutes = durationMinutes.break;
-let dispFocusMin = durationMinutes.focus;
-let targetFocusMin = durationMinutes.focus;
-let dispBreakMin = durationMinutes.break;
-let targetBreakMin = durationMinutes.break;
-let dispTimerFrac = 1;
-let dialDragRing = null;
-let dialLastAngle = 0;
-let dialRawMinutes = durationMinutes.focus;
-let dialBumpTimeout;
-let dialFrame;
-let dialLastTs = 0;
-
-function createDialTicks(container, count, radius, majorLen, minorLen) {
-  const ticks = [];
-  for (let i = 0; i < count; i++) {
-    const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
-    const isMajor = i % 5 === 0;
-    const r1 = radius - 6.5;
-    const r2 = radius - (isMajor ? majorLen : minorLen);
-    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
-    line.setAttribute('class', isMajor ? 'tick major' : 'tick');
-    line.setAttribute('x1', (DIAL_CX + Math.cos(angle) * r1).toFixed(2));
-    line.setAttribute('y1', (DIAL_CY + Math.sin(angle) * r1).toFixed(2));
-    line.setAttribute('x2', (DIAL_CX + Math.cos(angle) * r2).toFixed(2));
-    line.setAttribute('y2', (DIAL_CY + Math.sin(angle) * r2).toFixed(2));
-    container.appendChild(line);
-    ticks.push({ el: line, frac: i / count, isMajor, lastStroke: '' });
-  }
-  return ticks;
-}
-
-const focusOuterTicks = createDialTicks(focusOuterTicksEl, 60, DIAL_OUTER_R, 10.5, 8.5);
-const focusInnerTicks = createDialTicks(focusInnerTicksEl, 30, DIAL_INNER_R, 9.5, 7.8);
+let draftSessionTarget = sessionTarget;
 
 function validMinutes(value, mode) {
   return Number.isInteger(value) && value >= 1 && value <= durationLimit[mode] ? value : null;
@@ -2056,11 +2025,11 @@ function playCompletionWave(fromHidden = false) {
 function pulseIslandBorder() {
   if (!islandVisible || reducedMotion.matches) return;
   island.animate([
-    { scale: 1, borderColor: '#282828', boxShadow: '0 4px 9px #0008' },
+    { scale: 1, borderColor: 'rgba(255, 255, 255, 0.11)', boxShadow: '0 4px 10px #0008' },
     { scale: 1.012, borderColor: '#9fb4d0', boxShadow: '0 5px 18px #d8e8ff20, 0 0 0 1px #ffffff24', offset: 0.14 },
     { scale: 1.02, borderColor: '#dce8f8', boxShadow: '0 6px 26px #dcecff32, 0 0 0 1px #ffffff42', offset: 0.28 },
     { scale: 0.998, borderColor: '#4c5664', boxShadow: '0 4px 12px #0009', offset: 0.62 },
-    { scale: 1, borderColor: '#282828', boxShadow: '0 4px 9px #0008' },
+    { scale: 1, borderColor: 'rgba(255, 255, 255, 0.11)', boxShadow: '0 4px 10px #0008' },
   ], { duration: 1150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
 }
 
@@ -2081,6 +2050,7 @@ function settleTimer(skipBell = false) {
 }
 
 const dialArcDash = new WeakMap();
+const dialArcOffset = new WeakMap();
 
 function setDialArc(circleEl, circumference, fraction) {
   const f = Math.max(0, Math.min(1, fraction));
@@ -2088,127 +2058,15 @@ function setDialArc(circleEl, circumference, fraction) {
     dialArcDash.set(circleEl, circumference);
     circleEl.style.strokeDasharray = `${circumference}`;
   }
-  circleEl.style.strokeDashoffset = `${circumference * (1 - f)}`;
-}
-
-function setDialTip(tipEl, glowEl, radius, fraction) {
-  const angle = fraction * Math.PI * 2 - Math.PI / 2;
-  const x = DIAL_CX + Math.cos(angle) * radius;
-  const y = DIAL_CY + Math.sin(angle) * radius;
-  tipEl.setAttribute('cx', x.toFixed(2));
-  tipEl.setAttribute('cy', y.toFixed(2));
-  glowEl.setAttribute('cx', x.toFixed(2));
-  glowEl.setAttribute('cy', y.toFixed(2));
-}
-
-function updateDialTicks(ticks, activeFrac, isActive) {
-  for (const t of ticks) {
-    let stroke;
-    if (!isActive) {
-      stroke = t.isMajor ? 'rgba(255,255,255,0.14)' : 'rgba(255,255,255,0.055)';
-    } else {
-      let d = Math.abs(t.frac - activeFrac);
-      if (d > 0.5) d = 1 - d;
-      const prox = Math.max(0, 1 - d / 0.12);
-      const base = t.isMajor ? 0.22 : 0.09;
-      const alpha = base + prox * (t.isMajor ? 0.55 : 0.30);
-      stroke = `rgba(255,255,255,${alpha.toFixed(3)})`;
-    }
-    if (stroke !== t.lastStroke) {
-      t.lastStroke = stroke;
-      t.el.style.stroke = stroke;
-    }
-  }
-}
-
-function renderDialVisuals() {
-  const running = timer.endsAt !== null;
-  if (focusView === 'setup') {
-    const focusLap2 = dispFocusMin > 60.05;
-    const focusFrac = focusLap2 ? (dispFocusMin - 60) / 60 : dispFocusMin / 60;
-    focusOuterLap.dataset.visible = String(focusLap2);
-    setDialArc(focusOuterProgress, DIAL_OUTER_C, Math.max(0.015, focusFrac));
-    setDialTip(focusTipOuter, focusGlowOuter, DIAL_OUTER_R, focusFrac);
-    updateDialTicks(focusOuterTicks, focusFrac % 1, setupStep === 'focus');
-
-    const breakFrac = Math.max(0.015, Math.min(1, dispBreakMin / 30));
-    setDialArc(focusInnerProgress, DIAL_INNER_C, breakFrac);
-    setDialTip(focusTipInner, focusGlowInner, DIAL_INNER_R, breakFrac);
-    updateDialTicks(focusInnerTicks, breakFrac % 1, setupStep === 'break');
-  } else {
-    focusOuterLap.dataset.visible = 'false';
-    setDialArc(focusOuterProgress, DIAL_OUTER_C, dispTimerFrac);
-    setDialTip(focusTipOuter, focusGlowOuter, DIAL_OUTER_R, dispTimerFrac);
-    updateDialTicks(focusOuterTicks, dispTimerFrac % 1, running);
-  }
-}
-
-function stopDialLoop() {
-  if (dialFrame !== undefined) {
-    cancelAnimationFrame(dialFrame);
-    dialFrame = undefined;
+  const offset = (circumference * (1 - f)).toFixed(2);
+  if (dialArcOffset.get(circleEl) !== offset) {
+    dialArcOffset.set(circleEl, offset);
+    circleEl.style.strokeDashoffset = offset;
   }
 }
 
 function isFocusPanelVisible() {
   return islandVisible && wantsExpanded && island.dataset.panel === 'panel-focus';
-}
-
-function tickDialLoop(now) {
-  dialFrame = undefined;
-  if (!isFocusPanelVisible()) return;
-  const dt = Math.min(0.05, Math.max(0.001, (now - dialLastTs) / 1000));
-  dialLastTs = now;
-
-  const remainingMs = remainingTime();
-  const running = timer.endsAt !== null;
-  const targetTimerFrac = timer.durationMs > 0 ? remainingMs / timer.durationMs : 0;
-
-  if (reducedMotion.matches) {
-    dispFocusMin = targetFocusMin;
-    dispBreakMin = targetBreakMin;
-    dispTimerFrac = targetTimerFrac;
-    renderDialVisuals();
-    if (running) {
-      dialFrame = requestAnimationFrame(tickDialLoop);
-    }
-    return;
-  }
-
-  const dragSmooth = 1 - Math.exp(-26 * dt);
-  const settleSmooth = 1 - Math.exp(-13 * dt);
-  const kFocus = dialDragging && dialDragRing === 'focus' ? dragSmooth : settleSmooth;
-  const kBreak = dialDragging && dialDragRing === 'break' ? dragSmooth : settleSmooth;
-
-  dispFocusMin += (targetFocusMin - dispFocusMin) * kFocus;
-  dispBreakMin += (targetBreakMin - dispBreakMin) * kBreak;
-  if (focusView === 'timer') {
-    const kTimer = running && Math.abs(targetTimerFrac - dispTimerFrac) < 0.02
-      ? 1
-      : 1 - Math.exp(-10 * dt);
-    dispTimerFrac += (targetTimerFrac - dispTimerFrac) * kTimer;
-  }
-
-  renderDialVisuals();
-
-  const needsMoreFrames = dialDragging
-    || (focusView === 'setup' && (Math.abs(targetFocusMin - dispFocusMin) > 0.02 || Math.abs(targetBreakMin - dispBreakMin) > 0.02))
-    || (focusView === 'timer' && (running || Math.abs(targetTimerFrac - dispTimerFrac) > 0.0015));
-
-  if (needsMoreFrames) {
-    dialFrame = requestAnimationFrame(tickDialLoop);
-  }
-}
-
-function ensureDialLoop() {
-  if (!isFocusPanelVisible()) {
-    stopDialLoop();
-    return;
-  }
-  if (dialFrame === undefined) {
-    dialLastTs = performance.now();
-    dialFrame = requestAnimationFrame(tickDialLoop);
-  }
 }
 
 let lastSessionPipsSig = '';
@@ -2218,8 +2076,9 @@ function renderSessionPips(running) {
   if (sig === lastSessionPipsSig) return;
   lastSessionPipsSig = sig;
   sessionPipsEl.innerHTML = '';
-  let restWidth = 54;
   if (sessionTarget <= 6) {
+    sessionPipsEl.hidden = false;
+    focusSessions.hidden = true;
     for (let i = 0; i < sessionTarget; i++) {
       const pip = document.createElement('span');
       pip.className = 'session-pip';
@@ -2227,50 +2086,30 @@ function renderSessionPips(running) {
       pip.dataset.current = String(i === completedSessions && running && timer.mode === 'focus');
       sessionPipsEl.appendChild(pip);
     }
-    restWidth = Math.max(28, sessionTarget * 5 + Math.max(0, sessionTarget - 1) * 5 + 20);
   } else {
-    const ratio = document.createElement('span');
-    ratio.className = 'session-compact-ratio';
-    ratio.textContent = `${completedSessions} / ${sessionTarget}`;
-    sessionPipsEl.appendChild(ratio);
-    restWidth = 52;
+    sessionPipsEl.hidden = true;
+    focusSessions.hidden = false;
   }
-  sessionPill.style.setProperty('--pill-rest-w', `${restWidth}px`);
-  sessionPill.style.setProperty('--pill-open-w', `${Math.max(82, restWidth)}px`);
 }
 
-function bumpSetupNumber() {
-  clearTimeout(dialBumpTimeout);
-  setupNumber.setAttribute('data-bump', '');
-  dialBumpTimeout = setTimeout(() => setupNumber.removeAttribute('data-bump'), 110);
-}
-
-function syncSetupUI() {
-  setupStepLabel.textContent = setupStep === 'focus' ? 'Focus' : 'Break';
-  setupBarFocus.dataset.active = String(setupStep === 'focus');
-  setupBarFocus.dataset.done = String(setupStep === 'break');
-  setupBarBreak.dataset.active = String(setupStep === 'break');
-  setupNumber.textContent = setupStep === 'focus' ? String(draftFocusMinutes) : String(draftBreakMinutes);
-  if (setupStep === 'focus') {
-    setupQuiet.hidden = false;
-    setupQuiet.textContent = `Break ${draftBreakMinutes}m`;
-    setupBackPill.hidden = true;
-  } else {
-    setupQuiet.hidden = true;
-    setupBackPill.hidden = false;
-    setupBackPill.textContent = `Focus ${draftFocusMinutes}m`;
-  }
+function syncSettingsUI() {
+  focusDurVal.textContent = `${draftFocusMinutes} min`;
+  breakDurVal.textContent = `${draftBreakMinutes} min`;
+  sessionTargetVal.textContent = String(draftSessionTarget);
+  focusDurDec.disabled = draftFocusMinutes <= 1;
+  focusDurInc.disabled = draftFocusMinutes >= durationLimit.focus;
+  breakDurDec.disabled = draftBreakMinutes <= 1;
+  breakDurInc.disabled = draftBreakMinutes >= durationLimit.break;
+  sessionDec.disabled = draftSessionTarget <= 1;
+  sessionInc.disabled = draftSessionTarget >= 12;
+  sessionClear.hidden = completedSessions === 0;
 }
 
 function scheduleTimerTick(remainingMs) {
   clearTimeout(timerTimeout);
   timerTimeout = undefined;
-  const focusVisible = isFocusPanelVisible();
-  if (focusVisible) ensureDialLoop();
-  else stopDialLoop();
   if (timer.endsAt === null) return;
-  // No visible countdown needs a tick while another tab or fullscreen app is open.
-  const countdownVisible = focusVisible || (islandVisible && !wantsExpanded);
+  const countdownVisible = isFocusPanelVisible() || (islandVisible && !wantsExpanded);
   const delay = !islandVisible && desktopWindow?.scheduleTimer
     ? remainingMs + 1200
     : (countdownVisible ? (remainingMs % 1000 || 1000) : remainingMs) + 8;
@@ -2287,63 +2126,53 @@ function updateTimer(skipBell = false) {
   const action = running ? 'Pause' : !complete && remainingMs < duration ? 'Resume' : 'Start';
   const label = `${action} ${complete ? otherMode : timer.mode}`;
   const countdown = durationText(Math.ceil(remainingMs / 1000)).padStart(5, '0');
+  const frac = duration > 0 ? remainingMs / duration : 0;
 
   focusPanel.dataset.view = focusView;
-  focusPanel.dataset.step = setupStep;
   focusPanel.dataset.running = String(running);
   focusPanel.dataset.idle = String(isIdle);
   focusModeSwitch.dataset.mode = timer.mode;
+  focusTimerLayer.inert = focusView !== 'timer';
+  focusSettingsLayer.inert = focusView !== 'settings';
 
   if (focusTime.textContent !== countdown) focusTime.textContent = countdown;
-  const editLabel = `Configure durations, ${countdown} remaining`;
-  if (focusTimeButton.getAttribute('aria-label') !== editLabel) {
-    focusTimeButton.setAttribute('aria-label', editLabel);
+  if (focusToggle.getAttribute('aria-label') !== label) {
+    focusToggle.setAttribute('aria-label', label);
   }
-  if (focusRingButton.getAttribute('aria-label') !== label) {
-    focusRingButton.setAttribute('aria-label', label);
-  }
-  focusRingButton.disabled = focusView === 'setup';
   focusReset.dataset.hidden = String(isIdle);
   focusReset.disabled = isIdle;
+  focusProgressFill.style.transform = `scaleX(${Math.max(0, Math.min(1, frac)).toFixed(4)})`;
 
   const counter = `${completedSessions}/${sessionTarget}`;
   if (focusSessions.textContent !== counter) {
     focusSessions.textContent = counter;
   }
-  sessionDec.disabled = sessionTarget <= 1;
-  sessionInc.disabled = sessionTarget >= 12;
   renderSessionPips(running);
-  if (focusView === 'setup') syncSetupUI();
+  if (focusView === 'settings') syncSettingsUI();
 
   const status = complete ? `${timer.mode === 'focus' ? 'Focus' : 'Break'} complete` : '';
   if (focusStatus.textContent !== status) focusStatus.textContent = status;
+  focusStatus.hidden = !status;
 
   const hideCompact = isIdle;
   const paused = !running && !complete && !hideCompact;
   const pauseChanged = compactFocus.hasAttribute('data-paused') !== paused;
   if (pauseChanged) compactFocus.toggleAttribute('data-paused', paused);
-  const compactIconClass = paused
-    ? 'icon icon-pause'
-    : complete
-      ? 'icon icon-circle-check'
-      : timer.mode === 'break'
-        ? 'icon icon-coffee'
-        : 'icon icon-timer';
-  const iconChanged = compactFocusIcon.className !== compactIconClass;
-  if (iconChanged) compactFocusIcon.className = compactIconClass;
-  const compactText = complete ? counter : countdown;
+  if (compactFocus.dataset.mode !== timer.mode) {
+    compactFocus.dataset.mode = timer.mode;
+  }
+  if (compactFocusIcon.hidden !== !complete) compactFocusIcon.hidden = !complete;
+  if (compactFocusRing.hidden !== complete) compactFocusRing.hidden = complete;
+  setDialArc(compactFocusProgress, COMPACT_RING_C, frac);
+  setDialArc(compactFocusBreakArc, COMPACT_RING_C, frac);
   const compactLabel = paused
     ? `Paused, ${countdown}`
     : complete
       ? `${status}, ${completedSessions} of ${sessionTarget} sessions`
-      : timer.mode === 'break'
-        ? `Break, ${countdown}`
-        : '';
-  if (pauseChanged || iconChanged || compactFocus.hidden !== hideCompact
-    || compactFocusText.textContent !== compactText || compactFocus.dataset.label !== compactLabel) {
+      : `${timer.mode === 'break' ? 'Break' : 'Focus'}, ${countdown}`;
+  if (pauseChanged || compactFocus.hidden !== hideCompact || compactFocus.dataset.label !== compactLabel) {
     compactFocus.dataset.label = compactLabel;
     compactFocus.hidden = hideCompact;
-    compactFocusText.textContent = compactText;
     updateCompactDetails();
   }
 
@@ -2352,10 +2181,6 @@ function updateTimer(skipBell = false) {
     if (button.getAttribute('aria-pressed') !== pressed) button.setAttribute('aria-pressed', pressed);
   }
 
-  if (focusView === 'timer' && !isFocusPanelVisible()) {
-    dispTimerFrac = duration > 0 ? remainingMs / duration : 0;
-  }
-  if (isFocusPanelVisible()) renderDialVisuals();
   scheduleTimerTick(remainingMs);
 }
 
@@ -2367,92 +2192,108 @@ function resetTimer(mode = timer.mode) {
   updateTimer();
 }
 
-function enterFocusSetup(initialStep = 'focus') {
-  const remainingMs = settleTimer();
-  if (timer.endsAt !== null) {
-    timer.remainingMs = remainingMs;
-    timer.endsAt = null;
-    syncTimerBell();
-    saveTimer();
-  }
+function openFocusSettings() {
+  settleTimer();
   draftFocusMinutes = durationMinutes.focus;
   draftBreakMinutes = durationMinutes.break;
-  targetFocusMin = draftFocusMinutes;
-  targetBreakMin = draftBreakMinutes;
-  dispFocusMin = draftFocusMinutes;
-  dispBreakMin = initialStep === 'break' ? 0.2 : draftBreakMinutes;
-  setupStep = initialStep;
-  focusView = 'setup';
+  draftSessionTarget = sessionTarget;
+  focusView = 'settings';
+  syncSettingsUI();
   updateTimer();
-  ensureDialLoop();
 }
 
-function exitFocusSetup(commitAndStart) {
-  localStorage.setItem(configuredKey, '1');
-  if (commitAndStart) {
+function closeFocusSettings(commit) {
+  if (commit) {
+    const durChanged = draftFocusMinutes !== durationMinutes.focus
+      || draftBreakMinutes !== durationMinutes.break;
+    const targetChanged = draftSessionTarget !== sessionTarget;
     durationMinutes.focus = draftFocusMinutes;
     durationMinutes.break = draftBreakMinutes;
+    sessionTarget = draftSessionTarget;
+    if (completedSessions > sessionTarget) completedSessions = sessionTarget;
     localStorage.setItem(durationKey, JSON.stringify(durationMinutes));
-    dispTimerFrac = dispFocusMin > 60 ? (dispFocusMin - 60) / 60 : dispFocusMin / 60;
-    timer = newTimer('focus');
-    timer.endsAt = Date.now() + timer.remainingMs;
-    focusView = 'timer';
-    saveTimer();
-    syncTimerBell();
-    updateTimer();
-    ensureDialLoop();
-  } else {
-    focusView = 'timer';
-    updateTimer();
-    ensureDialLoop();
+    if (durChanged) {
+      timer = newTimer(timer.mode);
+      syncTimerBell();
+    }
+    if (durChanged || targetChanged) saveTimer();
   }
+  focusView = 'timer';
+  updateTimer();
 }
 
-function adjustSessionTarget(nextTarget, button) {
-  settleTimer();
-  const clamped = Math.max(1, Math.min(12, nextTarget));
-  if (clamped !== sessionTarget) {
-    sessionTarget = clamped;
-    if (completedSessions > sessionTarget) completedSessions = sessionTarget;
-    saveTimer();
-    updateTimer();
+function stepDraftDuration(mode, delta, button) {
+  if (mode === 'focus') {
+    draftFocusMinutes = Math.max(1, Math.min(durationLimit.focus, draftFocusMinutes + delta));
+  } else {
+    draftBreakMinutes = Math.max(1, Math.min(durationLimit.break, draftBreakMinutes + delta));
   }
+  syncSettingsUI();
   if (button) button.blur();
 }
 
-function resetCompletedSessions(button) {
+function stepDraftSessions(delta, button) {
+  draftSessionTarget = Math.max(1, Math.min(12, draftSessionTarget + delta));
+  syncSettingsUI();
+  if (button) button.blur();
+}
+
+focusSettingsBtn.addEventListener('click', (event) => {
+  openFocusSettings();
+  if (event.detail > 0) focusSettingsBtn.blur();
+});
+
+focusSettingsDone.addEventListener('click', (event) => {
+  closeFocusSettings(true);
+  if (event.detail > 0) focusSettingsDone.blur();
+});
+
+focusDurDec.addEventListener('click', (event) => {
+  stepDraftDuration('focus', -(event.shiftKey ? 1 : 5), event.detail > 0 ? focusDurDec : null);
+});
+focusDurInc.addEventListener('click', (event) => {
+  stepDraftDuration('focus', event.shiftKey ? 1 : 5, event.detail > 0 ? focusDurInc : null);
+});
+breakDurDec.addEventListener('click', (event) => {
+  stepDraftDuration('break', -1, event.detail > 0 ? breakDurDec : null);
+});
+breakDurInc.addEventListener('click', (event) => {
+  stepDraftDuration('break', 1, event.detail > 0 ? breakDurInc : null);
+});
+sessionDec.addEventListener('click', (event) => {
+  stepDraftSessions(-1, event.detail > 0 ? sessionDec : null);
+});
+sessionInc.addEventListener('click', (event) => {
+  stepDraftSessions(1, event.detail > 0 ? sessionInc : null);
+});
+sessionClear.addEventListener('click', (event) => {
   settleTimer();
   if (completedSessions !== 0) {
     completedSessions = 0;
     saveTimer();
     updateTimer();
   }
-  if (button) button.blur();
-}
+  if (event.detail > 0) sessionClear.blur();
+});
 
-sessionDec.addEventListener('click', (event) => {
-  adjustSessionTarget(sessionTarget - 1, event.detail > 0 ? sessionDec : null);
-});
-sessionInc.addEventListener('click', (event) => {
-  adjustSessionTarget(sessionTarget + 1, event.detail > 0 ? sessionInc : null);
-});
-sessionPill.addEventListener('contextmenu', (event) => {
+settingRowFocus.addEventListener('wheel', (event) => {
+  if (focusView !== 'settings') return;
   event.preventDefault();
-  resetCompletedSessions(null);
-});
+  const dir = event.deltaY < 0 ? 1 : -1;
+  stepDraftDuration('focus', dir * (event.shiftKey ? 1 : 5));
+}, { passive: false });
 
-focusTimeButton.addEventListener('click', (event) => {
-  enterFocusSetup('focus');
-  if (event.detail > 0) focusTimeButton.blur();
-});
+settingRowBreak.addEventListener('wheel', (event) => {
+  if (focusView !== 'settings') return;
+  event.preventDefault();
+  stepDraftDuration('break', event.deltaY < 0 ? 1 : -1);
+}, { passive: false });
 
-setupBackPill.addEventListener('click', (event) => {
-  setupStep = 'focus';
-  targetFocusMin = draftFocusMinutes;
-  updateTimer();
-  ensureDialLoop();
-  if (event.detail > 0) setupBackPill.blur();
-});
+settingRowSessions.addEventListener('wheel', (event) => {
+  if (focusView !== 'settings') return;
+  event.preventDefault();
+  stepDraftSessions(event.deltaY < 0 ? 1 : -1);
+}, { passive: false });
 
 for (const button of modeButtons) {
   button.addEventListener('click', (event) => {
@@ -2461,148 +2302,7 @@ for (const button of modeButtons) {
   });
 }
 
-function dialPointerAngleAndDist(event) {
-  const rect = focusRing.getBoundingClientRect();
-  const cx = rect.left + rect.width / 2;
-  const cy = rect.top + rect.height / 2;
-  const dx = event.clientX - cx;
-  const dy = event.clientY - cy;
-  const dist = Math.hypot(dx, dy);
-  const angle = (Math.atan2(dy, dx) + Math.PI / 2 + Math.PI * 2) % (Math.PI * 2);
-  return { angle, dist };
-}
-
-function magneticDialValue(val, stepSize) {
-  const nearest = Math.round(val / stepSize) * stepSize;
-  const diff = val - nearest;
-  const pull = Math.abs(diff) < stepSize * 0.28 ? diff * 0.45 : diff;
-  return nearest + pull;
-}
-
-focusRing.addEventListener('pointerdown', (event) => {
-  if (focusView !== 'setup' || event.button !== 0) return;
-  event.preventDefault();
-  const { angle, dist } = dialPointerAngleAndDist(event);
-  if (setupStep === 'break' && dist > 51) {
-    setupStep = 'focus';
-  }
-  dialDragRing = setupStep;
-  dialDragging = true;
-  dialLastAngle = angle;
-
-  if (dialDragRing === 'focus') {
-    const snap = event.shiftKey ? 1 : 5;
-    const clickMin = (angle / (Math.PI * 2)) * 60;
-    dialRawMinutes = draftFocusMinutes > 60 ? Math.min(120, 60 + clickMin) : Math.max(snap, clickMin);
-    const next = Math.max(snap, Math.min(120, Math.round(dialRawMinutes / snap) * snap));
-    targetFocusMin = magneticDialValue(dialRawMinutes, snap);
-    if (next !== draftFocusMinutes) {
-      draftFocusMinutes = next;
-      bumpSetupNumber();
-    }
-    focusTipOuter.dataset.active = 'true';
-    focusGlowOuter.dataset.active = 'true';
-  } else {
-    dialRawMinutes = Math.max(1, (angle / (Math.PI * 2)) * 30);
-    const next = Math.max(1, Math.min(30, Math.round(dialRawMinutes)));
-    targetBreakMin = dialRawMinutes;
-    if (next !== draftBreakMinutes) {
-      draftBreakMinutes = next;
-      bumpSetupNumber();
-    }
-    focusTipInner.dataset.active = 'true';
-    focusGlowInner.dataset.active = 'true';
-  }
-
-  focusRing.dataset.dragging = 'true';
-  try { focusRing.setPointerCapture(event.pointerId); } catch {}
-  updateTimer();
-  ensureDialLoop();
-});
-
-focusRing.addEventListener('pointermove', (event) => {
-  if (!dialDragging) return;
-  const { angle } = dialPointerAngleAndDist(event);
-  let delta = angle - dialLastAngle;
-  if (delta > Math.PI) delta -= Math.PI * 2;
-  if (delta < -Math.PI) delta += Math.PI * 2;
-  dialLastAngle = angle;
-
-  if (dialDragRing === 'focus') {
-    const snap = event.shiftKey ? 1 : 5;
-    dialRawMinutes = Math.max(snap, Math.min(120, dialRawMinutes + (delta / (Math.PI * 2)) * 60));
-    targetFocusMin = magneticDialValue(dialRawMinutes, snap);
-    const next = Math.max(snap, Math.min(120, Math.round(dialRawMinutes / snap) * snap));
-    if (next !== draftFocusMinutes) {
-      draftFocusMinutes = next;
-      bumpSetupNumber();
-      syncSetupUI();
-    }
-  } else {
-    dialRawMinutes = Math.max(1, Math.min(30, dialRawMinutes + (delta / (Math.PI * 2)) * 30));
-    targetBreakMin = dialRawMinutes;
-    const next = Math.max(1, Math.min(30, Math.round(dialRawMinutes)));
-    if (next !== draftBreakMinutes) {
-      draftBreakMinutes = next;
-      bumpSetupNumber();
-      syncSetupUI();
-    }
-  }
-  ensureDialLoop();
-});
-
-function finishDialDrag(event) {
-  if (!dialDragging) return;
-  dialDragging = false;
-  focusRing.dataset.dragging = 'false';
-  focusTipOuter.dataset.active = 'false';
-  focusGlowOuter.dataset.active = 'false';
-  focusTipInner.dataset.active = 'false';
-  focusGlowInner.dataset.active = 'false';
-  if (event && focusRing.hasPointerCapture(event.pointerId)) {
-    try { focusRing.releasePointerCapture(event.pointerId); } catch {}
-  }
-
-  const completedRing = dialDragRing;
-  dialDragRing = null;
-
-  if (completedRing === 'focus') {
-    targetFocusMin = draftFocusMinutes;
-    dispBreakMin = 0.2;
-    targetBreakMin = draftBreakMinutes;
-    setupStep = 'break';
-    updateTimer();
-    ensureDialLoop();
-  } else if (completedRing === 'break') {
-    targetBreakMin = draftBreakMinutes;
-    exitFocusSetup(true);
-  }
-  if (!pointerInside && wantsExpanded) scheduleCollapse();
-}
-
-focusRing.addEventListener('pointerup', finishDialDrag);
-focusRing.addEventListener('pointercancel', finishDialDrag);
-
-focusRing.addEventListener('wheel', (event) => {
-  if (focusView !== 'setup') return;
-  event.preventDefault();
-  const dir = event.deltaY < 0 ? 1 : -1;
-  if (setupStep === 'focus') {
-    const inc = event.shiftKey ? 1 : 5;
-    draftFocusMinutes = Math.max(inc, Math.min(120, draftFocusMinutes + dir * inc));
-    targetFocusMin = draftFocusMinutes;
-  } else {
-    draftBreakMinutes = Math.max(1, Math.min(30, draftBreakMinutes + dir));
-    targetBreakMin = draftBreakMinutes;
-  }
-  bumpSetupNumber();
-  syncSetupUI();
-  ensureDialLoop();
-}, { passive: false });
-
-focusRingButton.addEventListener('click', (event) => {
-  if (focusView !== 'timer') return;
-  localStorage.setItem(configuredKey, '1');
+focusToggle.addEventListener('click', (event) => {
   const remainingMs = settleTimer();
   if (timer.endsAt !== null) {
     timer.remainingMs = remainingMs;
@@ -2614,7 +2314,7 @@ focusRingButton.addEventListener('click', (event) => {
   saveTimer();
   updateTimer();
   syncTimerBell();
-  if (event.detail > 0) focusRingButton.blur();
+  if (event.detail > 0) focusToggle.blur();
 });
 
 focusReset.addEventListener('click', (event) => {
@@ -2623,33 +2323,10 @@ focusReset.addEventListener('click', (event) => {
 });
 
 document.addEventListener('keydown', (event) => {
-  if (focusView !== 'setup' || !isFocusPanelVisible() || event.isComposing) return;
-  if (event.target?.closest?.('button, input, textarea')) return;
-  if (event.key === 'Enter') {
+  if (focusView !== 'settings' || !isFocusPanelVisible() || event.isComposing) return;
+  if (event.key === 'Enter' && !event.target?.closest?.('button')) {
     event.preventDefault();
-    if (setupStep === 'focus') {
-      dispBreakMin = 0.2;
-      targetBreakMin = draftBreakMinutes;
-      setupStep = 'break';
-      updateTimer();
-      ensureDialLoop();
-    } else {
-      exitFocusSetup(true);
-    }
-  } else if (event.key === 'ArrowUp' || event.key === 'ArrowRight' || event.key === 'ArrowDown' || event.key === 'ArrowLeft') {
-    event.preventDefault();
-    const dir = event.key === 'ArrowUp' || event.key === 'ArrowRight' ? 1 : -1;
-    if (setupStep === 'focus') {
-      const inc = event.shiftKey ? 1 : 5;
-      draftFocusMinutes = Math.max(inc, Math.min(120, draftFocusMinutes + dir * inc));
-      targetFocusMin = draftFocusMinutes;
-    } else {
-      draftBreakMinutes = Math.max(1, Math.min(30, draftBreakMinutes + dir));
-      targetBreakMin = draftBreakMinutes;
-    }
-    bumpSetupNumber();
-    syncSetupUI();
-    ensureDialLoop();
+    closeFocusSettings(true);
   }
 });
 
@@ -2670,7 +2347,6 @@ let deletedTask;
 let undoTimeout;
 const compactTasks = byId('compact-tasks');
 const compactTasksIcon = byId('compact-tasks-icon');
-const compactTasksMatrix = byId('compact-tasks-matrix');
 const compactTasksText = byId('compact-tasks-text');
 const todoPanel = byId('panel-todo');
 const todoTabs = [byId('todo-open-tab'), byId('todo-done-tab')];
@@ -2701,18 +2377,14 @@ function updateTodoCount() {
   if (activeTask) {
     compactTasks.setAttribute('data-active', '');
     compactTasksIcon.hidden = true;
-    compactTasksMatrix.hidden = false;
     if (compactTasksText.textContent !== activeTask.text) {
-      compactTasksText.style.maxWidth = '';
       compactTasksText.textContent = activeTask.text;
     }
     compactTasks.dataset.label = `Active task: ${activeTask.text}`;
     compactTasks.hidden = false;
   } else {
     compactTasks.removeAttribute('data-active');
-    compactTasksText.style.maxWidth = '';
     compactTasksIcon.hidden = false;
-    compactTasksMatrix.hidden = true;
     compactTasksText.textContent = open ? String(open) : '';
     compactTasks.dataset.label = open ? `${open} ${open === 1 ? 'Task' : 'Tasks'}` : '';
     compactTasks.hidden = open === 0;

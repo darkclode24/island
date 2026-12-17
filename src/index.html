@@ -15,26 +15,33 @@
   <main class="island" data-expanded="false" data-panel="panel-calendar" aria-label="Island">
     <div class="compact">
       <button class="compact-open" id="expand" type="button" aria-label="Expand Island" aria-expanded="false" aria-controls="expanded">
-        <span class="compact-time" id="compact-time" data-tab="calendar">
+        <span class="compact-zone compact-time" id="compact-time" data-tab="calendar">
+          <span class="compact-time-dot" id="compact-time-dot" hidden aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16"><circle class="compact-time-ring" cx="8" cy="8" r="2.4"/><circle class="compact-time-core" cx="8" cy="8" r="2.4"/></svg></span>
           <span id="compact-time-text"></span>
-          <span class="compact-time-dot" id="compact-time-dot" hidden aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16"><circle class="compact-time-ring" cx="8" cy="8" r="2"/><circle class="compact-time-core" cx="8" cy="8" r="2"/></svg></span>
         </span>
-        <span class="compact-detail" id="compact-focus" data-tab="focus" hidden>
-          <i class="icon icon-timer" aria-hidden="true"></i>
-          <span></span>
+        <span class="compact-zone compact-detail" id="compact-event" data-tab="calendar" hidden>
+          <span class="compact-event-time" id="compact-event-time"></span>
+          <span class="compact-event-title" id="compact-event-title"></span>
         </span>
-        <span class="compact-detail" id="compact-tasks" data-tab="todo" hidden>
+        <span class="compact-zone compact-detail" id="compact-tasks" data-tab="todo" hidden>
           <i class="icon icon-list-todo" id="compact-tasks-icon" aria-hidden="true"></i>
-          <span class="task-matrix" id="compact-tasks-matrix" aria-hidden="true" hidden><span></span><span></span><span></span><span></span></span>
           <span class="compact-task-text" id="compact-tasks-text"></span>
         </span>
-        <span class="compact-detail" id="compact-event" data-tab="calendar" hidden>
-          <i class="icon icon-calendar-days" aria-hidden="true"></i>
-          <span></span>
-        </span>
-        <span class="compact-detail compact-now-playing" id="compact-browser" data-tab="media" hidden>
-          <span class="media-wave mini-wave" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
+        <span class="compact-zone compact-detail compact-media-only" id="compact-browser-title-wrap" data-tab="media" hidden>
           <span class="compact-media-title" id="compact-browser-title"></span>
+        </span>
+        <span class="compact-zone compact-detail" id="compact-focus" data-tab="focus" data-mode="focus" hidden>
+          <i class="icon icon-circle-check compact-focus-icon" id="compact-focus-icon" aria-hidden="true" hidden></i>
+          <svg class="compact-focus-ring" id="compact-focus-ring" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
+            <defs>
+              <mask id="compact-focus-break-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+                <circle class="compact-focus-mask-arc" id="compact-focus-break-arc" cx="8" cy="8" r="6" transform="rotate(-90 8 8)"></circle>
+              </mask>
+            </defs>
+            <circle class="compact-focus-track" cx="8" cy="8" r="6" transform="rotate(-90 8 8)"></circle>
+            <circle class="compact-focus-progress" id="compact-focus-progress" cx="8" cy="8" r="6" transform="rotate(-90 8 8)"></circle>
+            <circle class="compact-focus-break-progress" cx="8" cy="8" r="6" transform="rotate(-90 8 8)" mask="url(#compact-focus-break-mask)"></circle>
+          </svg>
         </span>
       </button>
     </div>
@@ -110,90 +117,102 @@
           </div>
         </section>
 
-        <section class="panel focus-panel" id="panel-focus" role="tabpanel" aria-labelledby="tab-focus" data-view="timer" data-step="focus" data-running="false" data-idle="true" hidden>
+        <section class="panel focus-panel" id="panel-focus" role="tabpanel" aria-labelledby="tab-focus" data-view="timer" data-running="false" data-idle="true" hidden>
           <div class="focus-timer-layer" id="focus-timer-layer">
-            <div class="mode-switch focus-mode-switch" id="focus-mode-switch" data-mode="focus" role="group" aria-label="Pomodoro mode">
-              <button id="focus-mode" data-mode="focus" type="button" aria-pressed="true">Focus</button>
-              <button id="break-mode" data-mode="break" type="button" aria-pressed="false">Break</button>
+            <div class="focus-header">
+              <div class="mode-switch focus-mode-switch" id="focus-mode-switch" data-mode="focus" role="group" aria-label="Pomodoro mode">
+                <button id="focus-mode" data-mode="focus" type="button" aria-pressed="true">Focus</button>
+                <button id="break-mode" data-mode="break" type="button" aria-pressed="false">Break</button>
+              </div>
+              <div class="focus-header-right">
+                <div class="focus-session-meta" id="session-meta" aria-label="Focus sessions">
+                  <div class="session-pips" id="session-pips" aria-hidden="true"></div>
+                  <span class="focus-sessions" id="focus-sessions" aria-live="polite" hidden>0/4</span>
+                </div>
+                <button class="focus-settings-btn" id="focus-settings-btn" type="button" aria-label="Timer settings">
+                  <i class="icon icon-settings" aria-hidden="true"></i>
+                </button>
+              </div>
             </div>
-            <button class="timer-display" id="focus-time-button" type="button" aria-label="Configure focus and break durations">
-              <span id="focus-time" role="timer" aria-hidden="true">25:00</span>
-            </button>
-            <div class="focus-actions">
-              <div class="session-pill" id="session-pill" role="group" aria-label="Focus sessions">
-                <div class="session-pips" id="session-pips" aria-hidden="true"></div>
-                <div class="session-controls">
-                  <button class="session-step" id="session-dec" type="button" aria-label="Decrease session target">
+
+            <div class="focus-main">
+              <div class="focus-time-col">
+                <div class="focus-countdown" id="focus-time" role="timer">25:00</div>
+                <div class="focus-subline">
+                  <div class="focus-task muted" id="focus-task" hidden>
+                    <i class="icon icon-pin" aria-hidden="true"></i>
+                    <span></span>
+                  </div>
+                  <span class="muted focus-status" id="focus-status" role="status" hidden></span>
+                </div>
+              </div>
+              <div class="focus-controls">
+                <button class="focus-reset" id="focus-reset" type="button" aria-label="Reset timer" data-hidden="true">
+                  <i class="icon icon-rotate-ccw" aria-hidden="true"></i>
+                </button>
+                <button class="focus-toggle" id="focus-toggle" type="button" aria-label="Start focus">
+                  <svg class="toggle-glyph icon-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <path d="M8.2 5.4a1.15 1.15 0 0 1 1.74-.99l9.7 6.6a1.15 1.15 0 0 1 0 1.98l-9.7 6.6a1.15 1.15 0 0 1-1.74-.99V5.4z"/>
+                  </svg>
+                  <svg class="toggle-glyph icon-pause" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                    <rect x="6.5" y="4.5" width="3.8" height="15" rx="1.6"/>
+                    <rect x="13.7" y="4.5" width="3.8" height="15" rx="1.6"/>
+                  </svg>
+                </button>
+              </div>
+            </div>
+
+            <div class="focus-progress-track" aria-hidden="true">
+              <div class="focus-progress-fill" id="focus-progress-fill"></div>
+            </div>
+          </div>
+
+          <div class="focus-settings-layer" id="focus-settings-layer" inert>
+            <div class="focus-settings-header">
+              <h2>Timer settings</h2>
+              <button class="focus-done-btn" id="focus-settings-done" type="button">Done</button>
+            </div>
+            <div class="focus-settings-list">
+              <div class="focus-setting-row" id="setting-row-focus">
+                <span class="focus-setting-label">Focus</span>
+                <div class="focus-stepper" role="group" aria-label="Focus duration">
+                  <button class="stepper-btn" id="focus-dur-dec" type="button" aria-label="Decrease focus duration">
                     <i class="icon icon-minus" aria-hidden="true"></i>
                   </button>
-                  <span class="focus-sessions" id="focus-sessions" aria-live="polite">0/4</span>
-                  <button class="session-step" id="session-inc" type="button" aria-label="Increase session target">
+                  <span class="stepper-val" id="focus-dur-val">25 min</span>
+                  <button class="stepper-btn" id="focus-dur-inc" type="button" aria-label="Increase focus duration">
                     <i class="icon icon-plus" aria-hidden="true"></i>
                   </button>
                 </div>
               </div>
-              <button class="icon-button focus-reset" id="focus-reset" type="button" aria-label="Reset timer" data-hidden="true">
-                <i class="icon icon-rotate-ccw" aria-hidden="true"></i>
-              </button>
-              <span class="muted focus-status" id="focus-status" role="status"></span>
-            </div>
-            <div class="focus-task muted" id="focus-task" hidden>
-              <i class="icon icon-pin" aria-hidden="true"></i>
-              <span></span>
-            </div>
-          </div>
-
-          <div class="focus-setup-layer" id="focus-setup-layer">
-            <div class="setup-header">
-              <span class="setup-step-label" id="setup-step-label">Focus</span>
-              <div class="setup-bars" aria-hidden="true">
-                <span id="setup-bar-focus" data-active="true" data-done="false"></span>
-                <span id="setup-bar-break" data-active="false" data-done="false"></span>
+              <div class="focus-setting-row" id="setting-row-break">
+                <span class="focus-setting-label">Break</span>
+                <div class="focus-stepper" role="group" aria-label="Break duration">
+                  <button class="stepper-btn" id="break-dur-dec" type="button" aria-label="Decrease break duration">
+                    <i class="icon icon-minus" aria-hidden="true"></i>
+                  </button>
+                  <span class="stepper-val" id="break-dur-val">5 min</span>
+                  <button class="stepper-btn" id="break-dur-inc" type="button" aria-label="Increase break duration">
+                    <i class="icon icon-plus" aria-hidden="true"></i>
+                  </button>
+                </div>
+              </div>
+              <div class="focus-setting-row" id="setting-row-sessions">
+                <div class="focus-setting-label-group">
+                  <span class="focus-setting-label">Sessions</span>
+                  <button class="focus-session-clear" id="session-clear" type="button" hidden>Reset</button>
+                </div>
+                <div class="focus-stepper" role="group" aria-label="Session target">
+                  <button class="stepper-btn" id="session-dec" type="button" aria-label="Decrease session target">
+                    <i class="icon icon-minus" aria-hidden="true"></i>
+                  </button>
+                  <span class="stepper-val" id="session-target-val">4</span>
+                  <button class="stepper-btn" id="session-inc" type="button" aria-label="Increase session target">
+                    <i class="icon icon-plus" aria-hidden="true"></i>
+                  </button>
+                </div>
               </div>
             </div>
-            <div class="setup-value">
-              <span class="setup-number" id="setup-number">25</span>
-              <span class="setup-unit">min</span>
-            </div>
-            <div class="setup-footer">
-              <span class="setup-sub-quiet" id="setup-quiet">Break 5m</span>
-              <button class="setup-sub" id="setup-back-pill" type="button" hidden>Focus 25m</button>
-            </div>
-          </div>
-
-          <div class="ring-stage" id="focus-ring" data-dragging="false">
-            <svg class="ring-svg" viewBox="0 0 140 140" aria-hidden="true">
-              <defs>
-                <linearGradient id="focus-active-grad" x1="0%" y1="0%" x2="100%" y2="100%">
-                  <stop offset="0%" stop-color="#ffffff"/>
-                  <stop offset="100%" stop-color="#d4d4d4"/>
-                </linearGradient>
-              </defs>
-              <circle class="ring-face" cx="70" cy="70" r="61"></circle>
-              <g class="dial-ticks" id="focus-outer-ticks"></g>
-              <circle class="outer-track" cx="70" cy="70" r="61"></circle>
-              <circle class="outer-lap-base" id="focus-outer-lap" cx="70" cy="70" r="61" data-visible="false"></circle>
-              <circle class="outer-progress" id="focus-outer-progress" cx="70" cy="70" r="61" transform="rotate(-90 70 70)"></circle>
-              <circle class="tip-glow tip-glow-focus" id="focus-glow-outer" cx="70" cy="9" r="9" data-active="false"></circle>
-              <circle class="tip-core tip-core-focus" id="focus-tip-outer" cx="70" cy="9" r="3.5" data-active="false"></circle>
-
-              <g class="inner-group" id="focus-inner-group">
-                <g id="focus-inner-ticks"></g>
-                <circle class="inner-track" cx="70" cy="70" r="42"></circle>
-                <circle class="inner-progress" id="focus-inner-progress" cx="70" cy="70" r="42" transform="rotate(-90 70 70)"></circle>
-                <circle class="tip-glow tip-glow-break" id="focus-glow-inner" cx="70" cy="28" r="8.5" data-active="false"></circle>
-                <circle class="tip-core tip-core-break" id="focus-tip-inner" cx="70" cy="28" r="3.3" data-active="false"></circle>
-              </g>
-            </svg>
-            <button class="ring-center-btn" id="focus-ring-button" type="button" aria-label="Start focus">
-              <svg class="ring-glyph icon-play" width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <path d="M8.2 5.4a1.15 1.15 0 0 1 1.74-.99l9.7 6.6a1.15 1.15 0 0 1 0 1.98l-9.7 6.6a1.15 1.15 0 0 1-1.74-.99V5.4z"/>
-              </svg>
-              <svg class="ring-glyph icon-pause" width="26" height="26" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                <rect x="6.5" y="4.5" width="3.8" height="15" rx="1.6"/>
-                <rect x="13.7" y="4.5" width="3.8" height="15" rx="1.6"/>
-              </svg>
-            </button>
           </div>
         </section>
 
@@ -260,6 +279,9 @@
       </div>
     </div>
   </main>
+  <button class="compact-orb compact-now-playing" id="compact-browser" type="button" data-tab="media" aria-label="Open media controls" hidden>
+    <span class="media-wave mini-wave" aria-hidden="true"><span></span><span></span><span></span></span>
+  </button>
   <aside class="monthly-window" id="monthly-window" aria-labelledby="monthly-heading" inert>
     <div class="monthly-surface">
       <div class="monthly-header">

@@ -534,7 +534,7 @@ function tickDragMagnet() {
     if (t >= 1) {
       dragState.magnetGlide = null;
     } else {
-      const stepMs = Math.max(8, Math.min(16, pointerInterval || 16));
+      const stepMs = Math.max(4, Math.min(16, pointerInterval || 16));
       snapAnimationTimer = setTimeout(tickDragMagnet, stepMs);
     }
   }
@@ -547,7 +547,7 @@ function settleToCenterQuietly(fromCenter, targetCenter) {
   cancelSnapAnimation();
   if (!island || island.isDestroyed()) return;
   const duration = 120;
-  const stepMs = Math.max(8, Math.min(16, pointerInterval || 16));
+  const stepMs = Math.max(4, Math.min(16, pointerInterval || 16));
   const startedAt = Date.now();
 
   const tick = () => {
@@ -611,7 +611,10 @@ function sendVisibility(visible) {
 }
 
 function pointerPollInterval() {
-  const hz = screen.getPrimaryDisplay().displayFrequency || 60;
+  const display = island && !island.isDestroyed()
+    ? screen.getDisplayMatching(island.getBounds())
+    : screen.getPrimaryDisplay();
+  const hz = display.displayFrequency || 60;
   return Math.max(4, Math.floor(1000 / Math.max(60, hz)));
 }
 
@@ -1071,7 +1074,7 @@ if (!app.requestSingleInstanceLock()) {
     const surface = readSurface(region);
     if (!surface) return;
     const expanded = region.expanded === true;
-    const nextRegion = { ...surface, expanded, companion: expanded ? readSurface(region.companion) : undefined };
+    const nextRegion = { ...surface, expanded, companion: readSurface(region.companion) };
     if (!shrinkHold && pointerRegion?.expanded && expanded && insideZone && pointerOrigin) {
       const shrank = nextRegion.height < pointerRegion.height - 1
         || nextRegion.width < pointerRegion.width - 1
