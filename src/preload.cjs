@@ -40,4 +40,6 @@ contextBridge.exposeInMainWorld('islandWindow', {
   },
   playSystemAlarm: () => ipcRenderer.send('island:play-alarm'),
   ackAlarmPlayed: () => ipcRenderer.send('island:alarm-ack'),
+  openContextMenu: () => ipcRenderer.send('island:context-menu'),
+  openSettings: () => ipcRenderer.send('island:open-settings'),
 });

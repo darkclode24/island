@@ -7,7 +7,8 @@
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/main.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/settings-preload.cjs && node --check src/settings.js",
+    "check": "node --check src/main.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer/store.js && node --check src/renderer/wave.js && node --check src/renderer/shell.js && node --check src/renderer/compact.js && node --check src/renderer/calendar.js && node --check src/renderer/media.js && node --check src/renderer/focus.js && node --check src/renderer/todo.js && node --check src/renderer.js && node --check src/settings-preload.cjs && node --check src/settings.js",
+    "test": "node --test test/island.test.js",
     "build": "electron-builder --win nsis",
     "build:portable": "electron-builder --win portable"
   },

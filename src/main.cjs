@@ -8,18 +8,37 @@ const { watchWindowsSurface } = require('./windows-surface.cjs');
 const onWindows = process.platform === 'win32';
 const fixedBounds = onWindows || process.platform === 'darwin';
 const iconPath = path.join(__dirname, 'icon.ico');
-const hoverGrace = 44;
+const GEOMETRY = Object.freeze({
+  compactHeight: 34,
+  compactRadius: 17,
+  compactMaxWidth: 360,
+  expandedWidth: 360,
+  expandedHeight: 272,
+  expandedRadius: 24,
+  agendaWidth: 216,
+  agendaHeight: 224,
+  agendaGap: 12,
+  orbSize: 34,
+  orbGap: 7,
+  screenMargin: 12,
+  hoverGrace: 26,
+});
 const centerPullRadius = 96;
 const centerEngageRadius = 42;
 const centerReleaseRadius = 60;
 const centerSnapThreshold = 60;
 const pointerBusyCooldownMs = 150;
-const defaultShortcut = 'Alt+Shift+I';
+const defaultShortcut = 'Control+Shift+Space';
 const validTopOffsets = new Set([0, 6, 12, 20]);
 const validHorizontalPositions = new Set(['left', 'center', 'right', 'custom']);
+const validTimeFormats = new Set(['system', '12h', '24h']);
 const defaultSettings = {
   toggleShortcut: defaultShortcut,
   hideInFullscreen: true,
+  hoverToExpand: true,
+  soundEnabled: true,
+  timeFormat: 'system',
+  displayId: null,
   topOffset: 12,
   horizontalPosition: 'center',
   customX: 0.5,
@@ -180,7 +199,7 @@ function ensureSilentWarmWav() {
 }
 
 function warmAudioEndpoint() {
-  if (!onWindows) return false;
+  if (!onWindows || !settings.soundEnabled) return false;
   try {
     return Boolean(surfaceWatcher?.warmChime?.(ensureSilentWarmWav()));
   } catch {
@@ -189,7 +208,7 @@ function warmAudioEndpoint() {
 }
 
 function playNativeAlarm() {
-  if (!onWindows) return false;
+  if (!onWindows || !settings.soundEnabled) return false;
   const now = Date.now();
   if (now - lastNativeAlarmAt < 2500) return true;
   lastNativeAlarmAt = now;
@@ -234,10 +253,11 @@ function stopHiddenCompletionWave() {
 
 function triggerHiddenCompletionWave(playSound = false) {
   if (quitting || !island || island.isDestroyed()) return;
+  if (settings.hideInFullscreen && hiddenForFullscreen) return;
   stopHiddenCompletionWave();
   playingHiddenWave = true;
   const { bounds, layout } = computeIslandGeometry();
-  const { y: areaY } = screen.getPrimaryDisplay().workArea;
+  const { y: areaY } = getTargetDisplay().workArea;
   // Sit flush with the top edge of the monitor so the hidden wave emanates from the screen edge.
   island.setBounds({ ...bounds, y: areaY });
   sendLayout(layout, true);
@@ -293,6 +313,10 @@ function loadSettings() {
       settings = {
         toggleShortcut: typeof raw.toggleShortcut === 'string' ? raw.toggleShortcut.trim() : defaultSettings.toggleShortcut,
         hideInFullscreen: typeof raw.hideInFullscreen === 'boolean' ? raw.hideInFullscreen : defaultSettings.hideInFullscreen,
+        hoverToExpand: typeof raw.hoverToExpand === 'boolean' ? raw.hoverToExpand : defaultSettings.hoverToExpand,
+        soundEnabled: typeof raw.soundEnabled === 'boolean' ? raw.soundEnabled : defaultSettings.soundEnabled,
+        timeFormat: validTimeFormats.has(raw.timeFormat) ? raw.timeFormat : defaultSettings.timeFormat,
+        displayId: Number.isFinite(raw.displayId) ? raw.displayId : defaultSettings.displayId,
         topOffset: validTopOffsets.has(raw.topOffset) ? raw.topOffset : defaultSettings.topOffset,
         horizontalPosition: validHorizontalPositions.has(raw.horizontalPosition) ? raw.horizontalPosition : defaultSettings.horizontalPosition,
         customX: Number.isFinite(raw.customX) ? Math.max(0, Math.min(1, raw.customX)) : defaultSettings.customX,
@@ -328,12 +352,29 @@ function setLaunchAtLogin(enabled) {
   return app.getLoginItemSettings(target).openAtLogin;
 }
 
+function getTargetDisplay() {
+  const primary = screen.getPrimaryDisplay();
+  if (settings.displayId == null) return primary;
+  return screen.getAllDisplays().find((d) => d.id === settings.displayId) || primary;
+}
+
 function getSettingsState() {
+  const primaryId = screen.getPrimaryDisplay().id;
+  const displays = screen.getAllDisplays().map((d, i) => ({
+    id: d.id,
+    label: d.label || `Display ${i + 1}`,
+    primary: d.id === primaryId,
+  }));
   return {
     version: app.getVersion(),
     toggleShortcut: settings.toggleShortcut,
     defaultShortcut,
     hideInFullscreen: settings.hideInFullscreen,
+    hoverToExpand: settings.hoverToExpand,
+    soundEnabled: settings.soundEnabled,
+    timeFormat: settings.timeFormat,
+    displayId: settings.displayId,
+    displays,
     topOffset: settings.topOffset,
     horizontalPosition: settings.horizontalPosition,
     customX: settings.customX,
@@ -394,7 +435,7 @@ function applyToggleShortcut(nextAccelerator) {
 }
 
 function computeIslandGeometry() {
-  const { x: areaX, y: areaY, width: areaWidth } = screen.getPrimaryDisplay().workArea;
+  const { x: areaX, y: areaY, width: areaWidth } = getTargetDisplay().workArea;
   const expandedSize = {
     width: Math.min(windowSizes.expanded.width, areaWidth),
     height: windowSizes.expanded.height + settings.topOffset,
@@ -403,7 +444,9 @@ function computeIslandGeometry() {
     ? expandedSize
     : { ...windowSizes.compact, width: Math.min(compactWidth, areaWidth), height: windowSizes.compact.height + settings.topOffset };
 
-  const halfPanel = 192; // 180px half expanded island + 12px screen margin
+  const halfExpanded = Math.round(GEOMETRY.expandedWidth / 2);
+  const halfPanel = halfExpanded + GEOMETRY.screenMargin;
+  const companionExtent = halfExpanded + GEOMETRY.agendaGap + GEOMETRY.agendaWidth + GEOMETRY.screenMargin;
   const minCenter = areaX + Math.min(halfPanel, Math.floor(areaWidth / 2));
   const maxCenter = areaX + Math.max(areaWidth - halfPanel, Math.floor(areaWidth / 2));
 
@@ -429,11 +472,11 @@ function computeIslandGeometry() {
     winX = Math.max(areaX, Math.min(centerX - halfWin, areaX + areaWidth - size.width));
     offsetX = centerX - (winX + halfWin);
     align = 'center';
-    companion = centerX + 192 + 216 + 12 > areaX + areaWidth ? 'left' : 'right';
+    companion = centerX + companionExtent > areaX + areaWidth ? 'left' : 'right';
   } else {
     winX = areaX + Math.round((areaWidth - size.width) / 2);
     align = 'center';
-    companion = centerX + 192 + 216 + 12 > areaX + areaWidth ? 'left' : 'right';
+    companion = centerX + companionExtent > areaX + areaWidth ? 'left' : 'right';
   }
 
   return {
@@ -442,7 +485,16 @@ function computeIslandGeometry() {
       x: winX,
       y: areaY,
     },
-    layout: { align, companion, offsetX, topOffset: settings.topOffset },
+    layout: {
+      align,
+      companion,
+      offsetX,
+      topOffset: settings.topOffset,
+      hoverToExpand: settings.hoverToExpand,
+      soundEnabled: settings.soundEnabled,
+      timeFormat: settings.timeFormat,
+      geometry: GEOMETRY,
+    },
     centerX,
     minCenter,
     maxCenter,
@@ -454,10 +506,11 @@ function computeIslandGeometry() {
 function sendLayout(layout, force = false) {
   if (!island || island.isDestroyed() || island.webContents.isDestroyed()
     || island.webContents.isLoadingMainFrame()) return;
-  const sig = `${layout.align}|${layout.companion}|${layout.offsetX}|${layout.topOffset ?? settings.topOffset}`;
+  const payload = layout.geometry ? layout : { ...layout, geometry: GEOMETRY };
+  const sig = `${payload.align}|${payload.companion}|${payload.offsetX}|${payload.topOffset ?? settings.topOffset}|${payload.hoverToExpand ?? settings.hoverToExpand}|${payload.soundEnabled ?? settings.soundEnabled}|${payload.timeFormat ?? settings.timeFormat}|${payload.geometry.expandedWidth}|${payload.geometry.expandedHeight}|${payload.geometry.hoverGrace}`;
   if (!force && sig === lastLayoutSig) return;
   lastLayoutSig = sig;
-  island.webContents.send('island:layout', layout);
+  island.webContents.send('island:layout', payload);
 }
 
 function islandBounds() {
@@ -563,7 +616,7 @@ function settleToCenterQuietly(fromCenter, targetCenter) {
       return;
     }
 
-    const { x: areaX, y: areaY, width: areaWidth } = screen.getPrimaryDisplay().workArea;
+    const { x: areaX, y: areaY, width: areaWidth } = getTargetDisplay().workArea;
     const expandedSize = {
       width: Math.min(windowSizes.expanded.width, areaWidth),
       height: windowSizes.expanded.height + settings.topOffset,
@@ -574,10 +627,20 @@ function settleToCenterQuietly(fromCenter, targetCenter) {
     const halfWin = Math.round(size.width / 2);
     const winX = Math.max(areaX, Math.min(currentCenter - halfWin, areaX + areaWidth - size.width));
     const offsetX = currentCenter - (winX + halfWin);
-    const companion = currentCenter + 192 + 216 + 12 > areaX + areaWidth ? 'left' : 'right';
+    const companionExtent = Math.round(GEOMETRY.expandedWidth / 2) + GEOMETRY.agendaGap + GEOMETRY.agendaWidth + GEOMETRY.screenMargin;
+    const companion = currentCenter + companionExtent > areaX + areaWidth ? 'left' : 'right';
     island.setBounds({ ...size, x: winX, y: areaY });
     if (fixedBounds) pointerOrigin = island.getContentBounds();
-    sendLayout({ align: 'center', companion, offsetX, topOffset: settings.topOffset });
+    sendLayout({
+      align: 'center',
+      companion,
+      offsetX,
+      topOffset: settings.topOffset,
+      hoverToExpand: settings.hoverToExpand,
+      soundEnabled: settings.soundEnabled,
+      timeFormat: settings.timeFormat,
+      geometry: GEOMETRY,
+    });
     snapAnimationTimer = setTimeout(tick, stepMs);
   };
 
@@ -613,7 +676,7 @@ function sendVisibility(visible) {
 function pointerPollInterval() {
   const display = island && !island.isDestroyed()
     ? screen.getDisplayMatching(island.getBounds())
-    : screen.getPrimaryDisplay();
+    : getTargetDisplay();
   const hz = display.displayFrequency || 60;
   return Math.max(4, Math.floor(1000 / Math.max(60, hz)));
 }
@@ -712,8 +775,8 @@ function pointInSurface(x, y, surface) {
 }
 
 function pointInGrace(x, y, surface) {
-  return surface && x >= surface.x - hoverGrace && x < surface.x + surface.width + hoverGrace
-    && y >= surface.y - hoverGrace && y < surface.y + surface.height + hoverGrace;
+  return surface && x >= surface.x - GEOMETRY.hoverGrace && x < surface.x + surface.width + GEOMETRY.hoverGrace
+    && y >= surface.y - GEOMETRY.hoverGrace && y < surface.y + surface.height + GEOMETRY.hoverGrace;
 }
 
 function readSurface(region) {
@@ -770,8 +833,8 @@ function updatePointerZone() {
     island.webContents.send('island:pointer-zone', zone, x);
   }
   const nearIsland = visual || zone || Boolean(shrinkHold)
-    || (y >= -hoverGrace - 20 && y <= windowSizes.expanded.height + hoverGrace + 60
-      && x >= -hoverGrace - 60 && x <= windowSizes.expanded.width + hoverGrace + 60);
+    || (y >= -GEOMETRY.hoverGrace - 20 && y <= windowSizes.expanded.height + GEOMETRY.hoverGrace + 60
+      && x >= -GEOMETRY.hoverGrace - 60 && x <= windowSizes.expanded.width + GEOMETRY.hoverGrace + 60);
   // Track a moving pointer at the display rate without querying the display on every tick.
   const idle = now - cursorMovedAt > 500;
   schedulePointerPoll(nearIsland ? (idle ? 32 : pointerInterval) : (idle ? 90 : 50));
@@ -907,8 +970,8 @@ function openSettingsWindow() {
     return;
   }
   settingsWindow = new BrowserWindow({
-    width: 356,
-    height: 458,
+    width: 360,
+    height: 560,
     title: 'Island Settings',
     icon: iconPath,
     show: false,
@@ -1029,6 +1092,22 @@ if (!app.requestSingleInstanceLock()) {
       settings.hideInFullscreen = value;
       saveSettings();
       syncIslandVisibility();
+    } else if (key === 'hoverToExpand' && typeof value === 'boolean') {
+      settings.hoverToExpand = value;
+      saveSettings();
+      sendLayout(computeIslandGeometry().layout, true);
+    } else if (key === 'soundEnabled' && typeof value === 'boolean') {
+      settings.soundEnabled = value;
+      saveSettings();
+      sendLayout(computeIslandGeometry().layout, true);
+    } else if (key === 'timeFormat' && validTimeFormats.has(value)) {
+      settings.timeFormat = value;
+      saveSettings();
+      sendLayout(computeIslandGeometry().layout, true);
+    } else if (key === 'displayId' && (value === null || Number.isFinite(value))) {
+      settings.displayId = value;
+      saveSettings();
+      positionIsland(true);
     } else if (key === 'topOffset' && validTopOffsets.has(value)) {
       settings.topOffset = value;
       saveSettings();
@@ -1054,12 +1133,15 @@ if (!app.requestSingleInstanceLock()) {
 
   ipcMain.on('settings:test-pulse', (event) => {
     if (!isSettingsFrame(event) || !island || island.isDestroyed()) return;
-    lastNativeAlarmAt = 0;
-    scheduleAlarmFallback();
+    const playSound = Boolean(settings.soundEnabled);
+    if (playSound) {
+      lastNativeAlarmAt = 0;
+      scheduleAlarmFallback();
+    }
     if (isHidden()) {
-      triggerHiddenCompletionWave(true);
+      triggerHiddenCompletionWave(playSound);
     } else if (!island.webContents.isDestroyed()) {
-      island.webContents.send('island:completion-wave', { hidden: false, playSound: true, animateBorder: true });
+      island.webContents.send('island:completion-wave', { hidden: false, playSound, animateBorder: true });
     }
   });
 
@@ -1170,6 +1252,29 @@ if (!app.requestSingleInstanceLock()) {
     if (!isIslandFrame(event)) return;
     clearTimeout(alarmFallbackTimer);
     alarmFallbackTimer = undefined;
+  });
+
+  ipcMain.on('island:context-menu', (event) => {
+    if (!isIslandFrame(event) || !island || island.isDestroyed()) return;
+    const menu = Menu.buildFromTemplate([
+      {
+        label: 'Settings...',
+        click: openSettingsWindow,
+      },
+      {
+        label: hiddenByUser ? 'Show Island' : 'Hide Island',
+        accelerator: settings.toggleShortcut || undefined,
+        click: toggleUserHidden,
+      },
+      { type: 'separator' },
+      { label: 'Quit Island', role: 'quit' },
+    ]);
+    menu.popup({ window: island });
+  });
+
+  ipcMain.on('island:open-settings', (event) => {
+    if (!isIslandFrame(event)) return;
+    openSettingsWindow();
   });
 
   ipcMain.on('island:drag-start', (event) => {
@@ -1285,9 +1390,9 @@ if (!app.requestSingleInstanceLock()) {
         island.webContents.send('island:browser-media', session);
       }
     });
-    screen.on('display-metrics-changed', () => positionIsland(true));
-    screen.on('display-added', () => positionIsland(true));
-    screen.on('display-removed', () => positionIsland(true));
+    screen.on('display-metrics-changed', () => { positionIsland(true); notifySettingsWindow(); });
+    screen.on('display-added', () => { positionIsland(true); notifySettingsWindow(); });
+    screen.on('display-removed', () => { positionIsland(true); notifySettingsWindow(); });
     powerMonitor.on('resume', () => {
       ensureIslandVisible();
       if (Number.isFinite(scheduledTimerEndsAt) && Date.now() >= scheduledTimerEndsAt) {
