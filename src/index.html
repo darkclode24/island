@@ -6,16 +6,7 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
   <title>Island</title>
   <link rel="stylesheet" href="../node_modules/lucide-static/font/lucide.css">
-  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="styles.css">
-  <script src="renderer/store.js" defer></script>
-  <script src="renderer/wave.js" defer></script>
-  <script src="renderer/shell.js" defer></script>
-  <script src="renderer/compact.js" defer></script>
-  <script src="renderer/calendar.js" defer></script>
-  <script src="renderer/media.js" defer></script>
-  <script src="renderer/focus.js" defer></script>
-  <script src="renderer/todo.js" defer></script>
   <script src="renderer.js" defer></script>
 </head>
 <body>
@@ -28,7 +19,6 @@
           <span class="compact-time-dot" id="compact-time-dot" hidden aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16"><circle class="compact-time-ring" cx="8" cy="8" r="2.4"/><circle class="compact-time-core" cx="8" cy="8" r="2.4"/></svg></span>
           <span id="compact-time-text"></span>
         </span>
-        <span class="pill-sep" id="compact-sep" aria-hidden="true" hidden></span>
         <span class="compact-zone compact-detail" id="compact-event" data-tab="calendar" hidden>
           <span class="compact-event-time" id="compact-event-time"></span>
           <span class="compact-event-title" id="compact-event-title"></span>
@@ -40,20 +30,17 @@
         <span class="compact-zone compact-detail compact-media-only" id="compact-browser-title-wrap" data-tab="media" hidden>
           <span class="compact-media-title" id="compact-browser-title"></span>
         </span>
-        <span class="compact-zone compact-detail" id="compact-focus" data-tab="focus" data-mode="focus" data-complete="false" hidden>
-          <svg class="compact-focus-ring" id="compact-focus-ring" viewBox="0 0 22 22" width="22" height="22" aria-hidden="true">
+        <span class="compact-zone compact-detail" id="compact-focus" data-tab="focus" data-mode="focus" hidden>
+          <i class="icon icon-circle-check compact-focus-icon" id="compact-focus-icon" aria-hidden="true" hidden></i>
+          <svg class="compact-focus-ring" id="compact-focus-ring" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
             <defs>
-              <mask id="compact-focus-break-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="22" height="22">
-                <circle class="compact-focus-mask-arc" id="compact-focus-break-arc" cx="11" cy="11" r="8.5" transform="rotate(-90 11 11)"></circle>
+              <mask id="compact-focus-break-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
+                <circle class="compact-focus-mask-arc" id="compact-focus-break-arc" cx="8" cy="8" r="6" transform="rotate(-90 8 8)"></circle>
               </mask>
             </defs>
-            <circle class="compact-focus-track" cx="11" cy="11" r="8.5" transform="rotate(-90 11 11)"></circle>
-            <circle class="compact-focus-progress" id="compact-focus-progress" cx="11" cy="11" r="8.5" transform="rotate(-90 11 11)"></circle>
-            <circle class="compact-focus-break-progress" cx="11" cy="11" r="8.5" transform="rotate(-90 11 11)" mask="url(#compact-focus-break-mask)"></circle>
-          </svg>
-          <svg class="compact-focus-done" id="compact-focus-done" viewBox="0 0 22 22" width="22" height="22" aria-hidden="true">
-            <circle class="compact-focus-done-circle" cx="11" cy="11" r="8.5"></circle>
-            <path class="compact-focus-done-check" d="M8.1 11.2l2 2 4-4"></path>
+            <circle class="compact-focus-track" cx="8" cy="8" r="6" transform="rotate(-90 8 8)"></circle>
+            <circle class="compact-focus-progress" id="compact-focus-progress" cx="8" cy="8" r="6" transform="rotate(-90 8 8)"></circle>
+            <circle class="compact-focus-break-progress" cx="8" cy="8" r="6" transform="rotate(-90 8 8)" mask="url(#compact-focus-break-mask)"></circle>
           </svg>
         </span>
       </button>
@@ -62,144 +49,70 @@
     <div class="expanded" id="expanded" inert>
       <div class="panels">
         <section class="panel calendar-panel" id="panel-calendar" role="tabpanel" aria-labelledby="tab-calendar">
-          <div class="layer-stack" id="calendar-layers">
-            <div class="layer calendar-month-layer" id="calendar-month-layer" data-state="active">
-              <div class="calendar-header">
-                <button class="icon-button" id="previous-month" type="button" aria-label="Previous month">
-                  <i class="icon icon-chevron-left" aria-hidden="true"></i>
-                </button>
-                <div class="calendar-header-center">
-                  <button class="calendar-month" id="calendar-month" type="button" aria-expanded="false" aria-controls="calendar-picker-layer"></button>
-                  <button class="today-pill" id="calendar-today" type="button" hidden>Today</button>
-                </div>
-                <button class="icon-button" id="next-month" type="button" aria-label="Next month">
-                  <i class="icon icon-chevron-right" aria-hidden="true"></i>
-                </button>
-              </div>
-              <div class="calendar-weekdays" id="calendar-weekdays" aria-hidden="true"></div>
-              <div class="calendar-days" id="calendar-days" role="group" aria-labelledby="calendar-month"></div>
-            </div>
-
-            <div class="layer calendar-picker-layer" id="calendar-picker-layer" data-state="right" inert>
-              <div class="sub-head calendar-sub-head">
-                <button class="back-btn" id="picker-back" type="button">
-                  <i class="icon icon-chevron-left" aria-hidden="true"></i>
-                  <span>Back</span>
-                </button>
-                <div class="picker-year-nav">
-                  <button class="icon-button" id="previous-year" type="button" aria-label="Previous year">
-                    <i class="icon icon-chevron-left" aria-hidden="true"></i>
-                  </button>
-                  <span class="sub-title picker-year-label" id="picker-year-label"></span>
-                  <button class="icon-button" id="next-year" type="button" aria-label="Next year">
-                    <i class="icon icon-chevron-right" aria-hidden="true"></i>
-                  </button>
-                </div>
-                <span class="sub-head-spacer" aria-hidden="true"></span>
-              </div>
-              <div class="calendar-picker" id="calendar-picker" role="group" aria-label="Choose month"></div>
-            </div>
-
-            <div class="layer calendar-day-layer" id="calendar-day-layer" data-state="right" inert>
-              <div class="sub-head calendar-sub-head">
-                <button class="back-btn" id="day-back" type="button">
-                  <i class="icon icon-chevron-left" aria-hidden="true"></i>
-                  <span>Back</span>
-                </button>
-                <h2 class="sub-title" id="calendar-date"></h2>
-                <span class="sub-count" id="day-event-count"></span>
-              </div>
-              <form class="todo-form day-event-form" id="event-form">
-                <label class="visually-hidden" for="event-input">New event</label>
-                <div class="event-field" id="event-field">
-                  <button class="event-time-pill" id="event-time-pill" type="button" hidden aria-label="Edit event time"></button>
-                  <span class="event-time-sep" id="event-time-sep" hidden aria-hidden="true"></span>
-                  <input id="event-input" type="text" placeholder="14:30 Standup or add event..." maxlength="180" required autocomplete="off">
-                </div>
-                <button class="icon-button primary-button" id="add-event" type="submit" aria-label="Add event" disabled>
-                  <i class="icon icon-plus" aria-hidden="true"></i>
-                </button>
-              </form>
-              <div class="todo-scroll day-event-scroll" id="event-scroll" tabindex="0" role="region" aria-label="Events for selected date">
-                <p class="todo-empty muted" id="event-empty" hidden>No events for this day</p>
-                <ul class="todo-list event-list" id="event-list"></ul>
-              </div>
-            </div>
+          <div class="calendar-header">
+            <button class="icon-button" id="previous-month" type="button" aria-label="Previous month">
+              <i class="icon icon-chevron-left" aria-hidden="true"></i>
+            </button>
+            <button class="calendar-month" id="calendar-month" type="button" aria-expanded="false" aria-controls="calendar-picker"></button>
+            <button class="icon-button" id="next-month" type="button" aria-label="Next month">
+              <i class="icon icon-chevron-right" aria-hidden="true"></i>
+            </button>
           </div>
+          <div class="calendar-weekdays" id="calendar-weekdays" aria-hidden="true"></div>
+          <div class="calendar-days" id="calendar-days" role="group" aria-labelledby="calendar-month"></div>
+          <div class="calendar-picker" id="calendar-picker" role="group" aria-label="Choose month" hidden></div>
         </section>
 
         <section class="panel media-panel" id="panel-media" role="tabpanel" aria-labelledby="tab-media" hidden>
-          <div class="layer-stack" id="media-layers">
-            <div class="layer media-player-layer" id="media-player-layer" data-state="active">
-              <div class="track" id="media-idle">
-                <span class="track-art"><i class="icon icon-music-2" aria-hidden="true"></i></span>
+          <div class="track" id="media-idle">
+            <span class="track-art"><i class="icon icon-music-2" aria-hidden="true"></i></span>
+            <div class="track-info">
+              <h2>Nothing playing</h2>
+              <p class="muted">Play music or video to control it here</p>
+            </div>
+          </div>
+          <div class="browser-player" id="browser-player" hidden>
+            <div class="track">
+              <div class="track-meta">
+                <span class="track-art browser-art">
+                  <i class="icon icon-music-2" id="browser-art-icon" aria-hidden="true"></i>
+                  <img id="browser-artwork" alt="" hidden>
+                </span>
                 <div class="track-info">
-                  <h2>Nothing playing</h2>
-                  <p class="muted">Play music or video to control it here</p>
+                  <h2 id="browser-title">Media playback</h2>
+                  <p class="muted" id="browser-status"></p>
                 </div>
               </div>
-              <div class="browser-player" id="browser-player" hidden>
-                <div class="track">
-                  <div class="track-meta">
-                    <span class="track-art browser-art">
-                      <i class="icon icon-music-2" id="browser-art-icon" aria-hidden="true"></i>
-                      <img id="browser-artwork" alt="" hidden>
-                    </span>
-                    <div class="track-info">
-                      <h2 id="browser-title">Media playback</h2>
-                      <p class="muted" id="browser-status"></p>
-                    </div>
-                  </div>
-                  <button class="source-pill" id="media-source-switch" type="button" hidden aria-label="Choose audio source" aria-expanded="false" aria-controls="media-sources-layer">
-                    <span id="media-source-label"></span>
-                    <i class="icon icon-chevron-down" aria-hidden="true"></i>
-                  </button>
+              <button class="media-source-switch" id="media-source-switch" type="button" hidden aria-label="Switch media source">
+                <i class="icon icon-layers" aria-hidden="true"></i>
+                <span id="media-source-count"></span>
+              </button>
+            </div>
+            <div class="media-wave" aria-hidden="true">
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+              <span></span><span></span><span></span><span></span><span></span><span></span>
+            </div>
+            <div class="media-timeline" id="media-timeline" hidden>
+              <div class="media-scrub">
+                <div class="media-progress" id="media-progress" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100">
+                  <span></span>
                 </div>
-                <div class="media-wave" aria-hidden="true">
-                  <span></span><span></span><span></span><span></span><span></span><span></span>
-                  <span></span><span></span><span></span><span></span><span></span><span></span>
-                  <span></span><span></span><span></span><span></span><span></span><span></span>
-                  <span></span><span></span><span></span><span></span><span></span><span></span>
-                  <span></span><span></span><span></span><span></span><span></span><span></span>
-                </div>
-                <div class="media-timeline" id="media-timeline" hidden>
-                  <div class="media-scrub">
-                    <div class="media-progress" id="media-progress" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100">
-                      <span></span>
-                    </div>
-                    <input type="range" class="media-seek" id="media-seek" min="0" max="1" step="any" value="0" aria-label="Seek playback" hidden>
-                  </div>
-                  <div class="media-times" aria-hidden="true">
-                    <span id="media-time-elapsed">0:00</span>
-                    <span id="media-time-total">0:00</span>
-                  </div>
-                </div>
-                <div class="media-transport" role="group" aria-label="Track controls">
-                  <button class="icon-button" id="browser-previous" type="button" aria-label="Previous track" disabled>
-                    <i class="icon icon-skip-back" aria-hidden="true"></i>
-                  </button>
-                  <button class="icon-button primary-button media-play" id="browser-play" type="button" aria-label="Play media" disabled>
-                    <i class="icon icon-play" aria-hidden="true"></i>
-                  </button>
-                  <button class="icon-button" id="browser-next" type="button" aria-label="Next track" disabled>
-                    <i class="icon icon-skip-forward" aria-hidden="true"></i>
-                  </button>
-                </div>
+                <input type="range" class="media-seek" id="media-seek" min="0" max="1" step="any" value="0" aria-label="Seek playback" hidden>
               </div>
             </div>
-
-            <div class="layer media-sources-layer" id="media-sources-layer" data-state="right" inert>
-              <div class="sub-head">
-                <button class="back-btn" id="media-sources-back" type="button">
-                  <i class="icon icon-chevron-left" aria-hidden="true"></i>
-                  <span>Back</span>
-                </button>
-                <h2 class="sub-title">Audio sources</h2>
-                <span class="sub-count" id="media-sources-count"></span>
-              </div>
-              <div class="todo-scroll media-sources-scroll" id="media-sources-scroll" tabindex="0" role="region" aria-label="Available audio sources">
-                <ul class="media-sources-list" id="media-sources-list"></ul>
-              </div>
+            <div class="media-transport" role="group" aria-label="Track controls">
+              <button class="icon-button" id="browser-previous" type="button" aria-label="Previous track" disabled>
+                <i class="icon icon-skip-back" aria-hidden="true"></i>
+              </button>
+              <button class="icon-button primary-button media-play" id="browser-play" type="button" aria-label="Play media" disabled>
+                <i class="icon icon-play" aria-hidden="true"></i>
+              </button>
+              <button class="icon-button" id="browser-next" type="button" aria-label="Next track" disabled>
+                <i class="icon icon-skip-forward" aria-hidden="true"></i>
+              </button>
             </div>
           </div>
         </section>
@@ -207,7 +120,7 @@
         <section class="panel focus-panel" id="panel-focus" role="tabpanel" aria-labelledby="tab-focus" data-view="timer" data-running="false" data-idle="true" hidden>
           <div class="focus-timer-layer" id="focus-timer-layer">
             <div class="focus-header">
-              <div class="segmented" id="focus-mode-switch" data-mode="focus" role="group" aria-label="Pomodoro mode">
+              <div class="mode-switch focus-mode-switch" id="focus-mode-switch" data-mode="focus" role="group" aria-label="Pomodoro mode">
                 <button id="focus-mode" data-mode="focus" type="button" aria-pressed="true">Focus</button>
                 <button id="break-mode" data-mode="break" type="button" aria-pressed="false">Break</button>
               </div>
@@ -225,11 +138,11 @@
             <div class="focus-main">
               <div class="focus-time-col">
                 <div class="focus-countdown" id="focus-time" role="timer">25:00</div>
-                <div class="focus-subline" id="focus-subline">
-                  <button class="focus-task muted" id="focus-task" type="button" title="Open in To-Do" hidden>
+                <div class="focus-subline">
+                  <div class="focus-task muted" id="focus-task" hidden>
                     <i class="icon icon-pin" aria-hidden="true"></i>
                     <span></span>
-                  </button>
+                  </div>
                   <span class="muted focus-status" id="focus-status" role="status" hidden></span>
                 </div>
               </div>
@@ -239,7 +152,7 @@
                 </button>
                 <button class="focus-toggle" id="focus-toggle" type="button" aria-label="Start focus">
                   <svg class="toggle-glyph icon-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                    <path d="M7 5.4a1.15 1.15 0 0 1 1.74-.99l9.7 6.6a1.15 1.15 0 0 1 0 1.98l-9.7 6.6A1.15 1.15 0 0 1 7 18.6V5.4z"/>
+                    <path d="M8.2 5.4a1.15 1.15 0 0 1 1.74-.99l9.7 6.6a1.15 1.15 0 0 1 0 1.98l-9.7 6.6a1.15 1.15 0 0 1-1.74-.99V5.4z"/>
                   </svg>
                   <svg class="toggle-glyph icon-pause" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
                     <rect x="6.5" y="4.5" width="3.8" height="15" rx="1.6"/>
@@ -256,7 +169,6 @@
 
           <div class="focus-settings-layer" id="focus-settings-layer" inert>
             <div class="focus-settings-header">
-              <button class="back-btn" id="focus-settings-cancel" type="button">Cancel</button>
               <h2>Timer settings</h2>
               <button class="focus-done-btn" id="focus-settings-done" type="button">Done</button>
             </div>
@@ -301,20 +213,17 @@
                 </div>
               </div>
             </div>
-            <div class="focus-settings-note" id="focus-settings-note" hidden>
-              <span>Applies to next session</span>
-              <button class="focus-reset-now" id="focus-reset-now" type="button">Reset now</button>
-            </div>
           </div>
         </section>
 
         <section class="panel todo-panel" id="panel-todo" role="tabpanel" aria-labelledby="tab-todo" hidden>
           <div class="todo-heading">
-            <div class="segmented" id="todo-tabs" role="tablist" aria-label="Task status">
+            <div class="mode-switch" id="todo-tabs" role="tablist" aria-label="Task status">
               <button id="todo-open-tab" type="button" role="tab" aria-selected="true" aria-controls="todo-entries">In Progress</button>
               <button id="todo-done-tab" type="button" role="tab" aria-selected="false" aria-controls="todo-entries" tabindex="-1">Done</button>
             </div>
             <p class="muted" id="todo-count" role="status"></p>
+            <button id="todo-undo" type="button" hidden>Undo</button>
           </div>
           <form class="todo-form" id="todo-form">
             <label class="visually-hidden" for="todo-input">New task</label>
@@ -328,30 +237,46 @@
             <ul class="todo-list" id="todo-list" aria-label="Tasks"></ul>
           </div>
         </section>
-        <div class="undo-toast" id="undo-toast" role="status" aria-live="polite" hidden>
-          <span id="undo-toast-msg"></span>
-          <button type="button" id="undo-toast-btn">Undo</button>
-        </div>
       </div>
 
       <nav class="tabs" role="tablist" aria-label="Island tools">
         <button id="tab-calendar" type="button" role="tab" aria-label="Calendar" aria-controls="panel-calendar" aria-selected="true">
           <i class="icon icon-calendar-days" aria-hidden="true"></i>
-          <span class="tab-dot" aria-hidden="true" hidden></span>
         </button>
         <button id="tab-media" type="button" role="tab" aria-label="Media" aria-controls="panel-media" aria-selected="false" tabindex="-1">
           <i class="icon icon-music-2" aria-hidden="true"></i>
-          <span class="tab-dot" aria-hidden="true" hidden></span>
         </button>
         <button id="tab-focus" type="button" role="tab" aria-label="Pomodoro" aria-controls="panel-focus" aria-selected="false" tabindex="-1">
           <i class="icon icon-timer" aria-hidden="true"></i>
-          <span class="tab-dot" aria-hidden="true" hidden></span>
         </button>
         <button id="tab-todo" type="button" role="tab" aria-label="To-do" aria-controls="panel-todo" aria-selected="false" tabindex="-1">
           <i class="icon icon-list-todo" aria-hidden="true"></i>
-          <span class="tab-dot" aria-hidden="true" hidden></span>
         </button>
       </nav>
+      <div class="calendar-overlay" id="calendar-overlay" hidden>
+        <section class="calendar-popup" id="calendar-popup" role="dialog" aria-modal="true" aria-labelledby="calendar-date">
+          <div class="calendar-popup-header">
+            <h2 id="calendar-date"></h2>
+            <button class="icon-button" id="close-events" type="button" aria-label="Close events">
+              <i class="icon icon-x" aria-hidden="true"></i>
+            </button>
+          </div>
+          <form class="todo-form" id="event-form">
+            <label class="visually-hidden" for="event-input">New event</label>
+            <div class="event-field" id="event-field">
+              <button class="event-time-pill" id="event-time-pill" type="button" hidden aria-label="Edit event time"></button>
+              <span class="event-time-sep" id="event-time-sep" hidden aria-hidden="true"></span>
+              <input id="event-input" type="text" placeholder="Add event..." maxlength="180" required autocomplete="off">
+            </div>
+            <button class="icon-button primary-button" id="add-event" type="submit" aria-label="Add event" disabled>
+              <i class="icon icon-plus" aria-hidden="true"></i>
+            </button>
+          </form>
+          <div class="todo-scroll" id="event-scroll" tabindex="0" role="region" aria-label="Events for selected date" hidden>
+            <ul class="todo-list event-list" id="event-list"></ul>
+          </div>
+        </section>
+      </div>
     </div>
   </main>
   <button class="compact-orb compact-now-playing" id="compact-browser" type="button" data-tab="media" aria-label="Open media controls" hidden>
@@ -368,7 +293,8 @@
         <div class="monthly-archive" id="monthly-archive" hidden>
           <button class="monthly-archive-toggle" id="monthly-archive-toggle" type="button" aria-expanded="false" aria-controls="monthly-archived-list">
             <i class="icon icon-chevron-right" aria-hidden="true"></i>
-            <span id="monthly-archive-label">Done (0)</span>
+            <span>Archived</span>
+            <span class="monthly-archive-count" id="monthly-archive-count"></span>
           </button>
           <ul class="monthly-list monthly-archived-list" id="monthly-archived-list" hidden></ul>
         </div>

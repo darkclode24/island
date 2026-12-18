@@ -8,14 +8,9 @@ const shortcutHint = document.getElementById('shortcut-hint');
 const launchAtLogin = document.getElementById('launch-at-login');
 const loginHint = document.getElementById('login-hint');
 const hideFullscreen = document.getElementById('hide-fullscreen');
-const hoverToExpand = document.getElementById('hover-to-expand');
-const soundEnabled = document.getElementById('sound-enabled');
-const timeFormatGroup = document.getElementById('time-format');
 const positionGroup = document.getElementById('horizontal-position');
 const positionHint = document.getElementById('position-hint');
 const topOffsetGroup = document.getElementById('top-offset');
-const displayRow = document.getElementById('display-row');
-const displaySelect = document.getElementById('display-select');
 const visibilityStatus = document.getElementById('visibility-status');
 const testPulseBtn = document.getElementById('test-pulse');
 const toggleIslandBtn = document.getElementById('toggle-island');
@@ -89,60 +84,19 @@ function render(state) {
     : 'Available in the installed Island app';
 
   hideFullscreen.checked = Boolean(state.hideInFullscreen);
-  hoverToExpand.checked = state.hoverToExpand !== false;
-  soundEnabled.checked = state.soundEnabled !== false;
 
-  const timeButtons = [...timeFormatGroup.querySelectorAll('button[data-time-format]')];
-  const activeTimeIndex = timeButtons.findIndex((button) => button.dataset.timeFormat === (state.timeFormat || 'system'));
-  timeFormatGroup.style.setProperty('--seg', String(Math.max(0, activeTimeIndex)));
-  timeButtons.forEach((button, index) => {
-    button.setAttribute('aria-pressed', String(index === activeTimeIndex));
-  });
-
-  const positionButtons = [...positionGroup.querySelectorAll('button[data-position]')];
-  const activePosIndex = positionButtons.findIndex((button) => button.dataset.position === state.horizontalPosition);
-  positionGroup.toggleAttribute('data-none', activePosIndex < 0);
-  if (activePosIndex >= 0) positionGroup.style.setProperty('--seg', String(activePosIndex));
-  positionButtons.forEach((button, index) => {
-    button.setAttribute('aria-pressed', String(index === activePosIndex));
+  positionGroup.querySelectorAll('button').forEach((button) => {
+    const selected = button.dataset.position === state.horizontalPosition;
+    button.setAttribute('aria-pressed', String(selected));
   });
   positionHint.textContent = state.horizontalPosition === 'custom'
     ? 'Custom position (pick preset to snap)'
     : 'Snap to edge or drag Island';
 
-  const offsetButtons = [...topOffsetGroup.querySelectorAll('button[data-offset]')];
-  const activeOffsetIndex = offsetButtons.findIndex((button) => Number(button.dataset.offset) === state.topOffset);
-  topOffsetGroup.toggleAttribute('data-none', activeOffsetIndex < 0);
-  if (activeOffsetIndex >= 0) topOffsetGroup.style.setProperty('--seg', String(activeOffsetIndex));
-  offsetButtons.forEach((button, index) => {
-    button.setAttribute('aria-pressed', String(index === activeOffsetIndex));
+  topOffsetGroup.querySelectorAll('button').forEach((button) => {
+    const selected = Number(button.dataset.offset) === state.topOffset;
+    button.setAttribute('aria-pressed', String(selected));
   });
-
-  const displays = Array.isArray(state.displays) ? state.displays : [];
-  const multiDisplay = displays.length > 1;
-  displayRow.hidden = !multiDisplay;
-  if (multiDisplay) {
-    const options = [
-      { value: '', label: 'Primary' },
-      ...displays.map((d) => ({
-        value: String(d.id),
-        label: d.primary ? `${d.label} (Primary)` : d.label,
-      })),
-    ];
-    const sig = options.map((opt) => `${opt.value}:${opt.label}`).join('|');
-    if (displaySelect.dataset.sig !== sig) {
-      displaySelect.dataset.sig = sig;
-      displaySelect.replaceChildren(...options.map((opt) => {
-        const option = document.createElement('option');
-        option.value = opt.value;
-        option.textContent = opt.label;
-        return option;
-      }));
-    }
-    const targetValue = state.displayId == null ? '' : String(state.displayId);
-    const matched = options.some((opt) => opt.value === targetValue);
-    displaySelect.value = matched ? targetValue : '';
-  }
 
   visibilityStatus.textContent = state.hiddenByUser ? 'Island is hidden' : 'Island is visible';
   toggleIslandBtn.textContent = state.hiddenByUser ? 'Show now' : 'Hide now';
@@ -251,23 +205,6 @@ hideFullscreen.addEventListener('change', async () => {
   if (state) render(state);
 });
 
-hoverToExpand.addEventListener('change', async () => {
-  const state = await api.setSetting('hoverToExpand', hoverToExpand.checked);
-  if (state) render(state);
-});
-
-soundEnabled.addEventListener('change', async () => {
-  const state = await api.setSetting('soundEnabled', soundEnabled.checked);
-  if (state) render(state);
-});
-
-timeFormatGroup.addEventListener('click', async (event) => {
-  const button = event.target.closest('button[data-time-format]');
-  if (!button) return;
-  const state = await api.setSetting('timeFormat', button.dataset.timeFormat);
-  if (state) render(state);
-});
-
 positionGroup.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-position]');
   if (!button) return;
@@ -279,12 +216,6 @@ topOffsetGroup.addEventListener('click', async (event) => {
   const button = event.target.closest('button[data-offset]');
   if (!button) return;
   const state = await api.setSetting('topOffset', Number(button.dataset.offset));
-  if (state) render(state);
-});
-
-displaySelect.addEventListener('change', async () => {
-  const value = displaySelect.value ? Number(displaySelect.value) : null;
-  const state = await api.setSetting('displayId', value);
   if (state) render(state);
 });
 

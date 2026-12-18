@@ -6,7 +6,6 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Island Settings</title>
   <link rel="stylesheet" href="../node_modules/lucide-static/font/lucide.css">
-  <link rel="stylesheet" href="tokens.css">
   <link rel="stylesheet" href="settings.css">
   <script src="settings.js" defer></script>
 </head>
@@ -31,7 +30,7 @@
           </div>
         </div>
         <div class="shortcut-controls">
-          <button class="shortcut-pill" id="shortcut-button" type="button" aria-live="polite">Ctrl + Shift + Space</button>
+          <button class="shortcut-pill" id="shortcut-button" type="button" aria-live="polite">Alt + Shift + I</button>
           <button class="icon-button small" id="shortcut-reset" type="button" aria-label="Reset shortcut to default">
             <i class="icon icon-rotate-ccw" aria-hidden="true"></i>
           </button>
@@ -57,37 +56,6 @@
         <input class="switch" id="hide-fullscreen" type="checkbox">
       </label>
 
-      <label class="row row-toggle" for="hover-to-expand">
-        <div>
-          <div class="label">Hover to expand</div>
-          <div class="hint">Expand Island when pointer rests on the pill</div>
-        </div>
-        <input class="switch" id="hover-to-expand" type="checkbox">
-      </label>
-
-      <div class="row">
-        <label class="row-label" for="sound-enabled">
-          <div class="label">Completion sound</div>
-          <div class="hint">Play chime when Focus or Break ends</div>
-        </label>
-        <div class="row-controls">
-          <button class="pill-button pill-button-sm" id="test-pulse" type="button">Preview</button>
-          <input class="switch" id="sound-enabled" type="checkbox" aria-label="Completion sound">
-        </div>
-      </div>
-
-      <div class="row">
-        <div>
-          <div class="label">Time format</div>
-          <div class="hint">Clock and event time display</div>
-        </div>
-        <div class="segmented" id="time-format" role="group" aria-label="Time format">
-          <button type="button" data-time-format="system" aria-pressed="true">System</button>
-          <button type="button" data-time-format="12h" aria-pressed="false">12h</button>
-          <button type="button" data-time-format="24h" aria-pressed="false">24h</button>
-        </div>
-      </div>
-
       <div class="row">
         <div>
           <div class="label">Position</div>
@@ -112,22 +80,14 @@
           <button type="button" data-offset="20" aria-pressed="false">20</button>
         </div>
       </div>
-
-      <div class="row" id="display-row" hidden>
-        <label class="row-label" for="display-select">
-          <div class="label">Display</div>
-          <div class="hint">Monitor where Island appears</div>
-        </label>
-        <div class="select-wrap">
-          <select class="select-control" id="display-select" aria-label="Display"></select>
-          <i class="icon icon-chevron-down select-chevron" aria-hidden="true"></i>
-        </div>
-      </div>
     </section>
 
     <footer class="footer">
       <span class="status" id="visibility-status">Island is visible</span>
-      <button class="pill-button" id="toggle-island" type="button">Hide now</button>
+      <div class="footer-actions">
+        <button class="pill-button" id="test-pulse" type="button">Test pulse</button>
+        <button class="pill-button" id="toggle-island" type="button">Hide now</button>
+      </div>
     </footer>
   </main>
 </body>
