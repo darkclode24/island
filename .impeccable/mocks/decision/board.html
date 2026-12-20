@@ -1,0 +1,470 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", system-ui, sans-serif;
+    color: var(--foreground, #eef0f4);
+    font-size: 12px;
+    line-height: 1.4;
+  }
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 14px;
+  }
+  .card {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px;
+    border-radius: var(--radius, 14px);
+    background: var(--card, #181a20);
+    border: 1px solid var(--border, rgba(255,255,255,0.09));
+  }
+  .card.canon {
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: 1.15fr 1fr;
+    align-items: center;
+    gap: 14px;
+    opacity: 0.92;
+  }
+  .meta-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+  .kicker {
+    font-size: 10px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    padding: 2px 7px;
+    border-radius: 999px;
+    background: rgba(255,255,255,0.08);
+    color: var(--muted-foreground, #a1a8b8);
+  }
+  .kicker.roll { background: rgba(110, 158, 255, 0.18); color: #8db3ff; }
+  .kicker.pick { background: rgba(230, 80, 58, 0.18); color: #f48675; }
+  .name { font-size: 14px; font-weight: 650; letter-spacing: -0.02em; }
+  .thesis { font-size: 11.5px; color: var(--muted-foreground, #a5adbd); }
+  .swatches { display: flex; gap: 5px; align-items: center; }
+  .sw { width: 14px; height: 14px; border-radius: 50%; border: 1px solid rgba(255,255,255,0.18); }
+
+  /* Miniature dark desktop stage */
+  .stage {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 14px 12px 16px;
+    border-radius: 11px;
+    background:
+      radial-gradient(circle at 18% 12%, rgba(92, 118, 175, 0.14), transparent 55%),
+      linear-gradient(180deg, #0b0d12 0%, #12151e 100%);
+    border: 1px solid rgba(255,255,255,0.06);
+  }
+
+  /* Compact pill preview */
+  .pill-row { display: flex; align-items: center; gap: 5px; }
+  .pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    height: 26px;
+    padding: 0 10px;
+    border-radius: 999px;
+    font-size: 11px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .orb {
+    width: 26px;
+    height: 26px;
+    border-radius: 50%;
+    display: grid;
+    place-items: center;
+    gap: 2px;
+  }
+  .bars { display: inline-flex; align-items: center; gap: 1.5px; height: 9px; }
+  .bars span { width: 2px; border-radius: 2px; background: currentColor; }
+  .bars span:nth-child(1) { height: 5px; }
+  .bars span:nth-child(2) { height: 9px; }
+  .bars span:nth-child(3) { height: 6px; }
+
+  /* Expanded Island mini card */
+  .panel {
+    width: 100%;
+    max-width: 294px;
+    padding: 11px 12px 9px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+  .p-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 12.5px;
+    font-weight: 650;
+    letter-spacing: -0.02em;
+  }
+  .p-head-right { display: flex; align-items: center; gap: 4px; }
+  .chip {
+    font-size: 10px;
+    font-weight: 600;
+    padding: 2px 7px;
+    border-radius: 999px;
+  }
+  .cal-grid {
+    display: grid;
+    grid-template-columns: repeat(7, 1fr);
+    gap: 2px;
+    text-align: center;
+    font-size: 10.5px;
+    font-variant-numeric: tabular-nums;
+  }
+  .cal-dow { font-size: 9px; opacity: 0.55; padding-bottom: 2px; font-weight: 600; }
+  .cal-d {
+    width: 22px;
+    height: 22px;
+    margin: 0 auto;
+    display: grid;
+    place-items: center;
+    border-radius: 50%;
+    font-weight: 500;
+  }
+  .cal-d.dim { opacity: 0.48; }
+  .cal-d.dot { position: relative; }
+  .cal-d.dot::after {
+    content: "";
+    position: absolute;
+    bottom: 1px;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: currentColor;
+  }
+  .dock {
+    display: grid;
+    grid-template-columns: 1.55fr 1fr 1fr 1fr;
+    gap: 3px;
+    padding: 3px;
+    border-radius: 999px;
+  }
+  .dock-btn {
+    height: 24px;
+    border-radius: 999px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    font-size: 10px;
+    font-weight: 600;
+  }
+  .mini-dot { width: 6px; height: 6px; border-radius: 50%; display: inline-block; }
+
+  /* 1. Midnight Slate Stationery */
+  .d-slate .pill, .d-slate .orb, .d-slate .panel {
+    background: #141926;
+    color: #eef2fa;
+    box-shadow: inset 0 1px 0 rgba(210, 224, 255, 0.14), 0 0 0 1px rgba(130, 155, 210, 0.16), 0 10px 24px rgba(4, 7, 15, 0.58);
+  }
+  .d-slate .panel { border-radius: 18px; }
+  .d-slate .chip { background: #1e2639; color: #c7d4ee; }
+  .d-slate .cal-d.today { background: #f26666; color: #fff; font-weight: 700; box-shadow: 0 2px 8px rgba(242,102,102,0.35); }
+  .d-slate .cal-d.sel { background: rgba(110, 158, 255, 0.22); box-shadow: inset 0 0 0 1px #6e9eff; }
+  .d-slate .dock { background: #0d111b; box-shadow: inset 0 1px 2px rgba(0,0,0,0.45); }
+  .d-slate .dock-btn { color: #8c98b3; }
+  .d-slate .dock-btn.active { background: #232d45; color: #eef2fa; box-shadow: inset 0 1px 0 rgba(190, 212, 255, 0.25); }
+  .d-slate .orb { color: #6e9eff; }
+
+  /* 2. Urushi Obsidian & Vermilion */
+  .d-urushi .pill, .d-urushi .orb, .d-urushi .panel {
+    background: #161514;
+    color: #f3efe6;
+    box-shadow: inset 0 1px 0 rgba(255, 240, 218, 0.12), 0 0 0 1px rgba(255, 238, 214, 0.11), 0 12px 26px rgba(0, 0, 0, 0.65);
+  }
+  .d-urushi .panel { border-radius: 18px; }
+  .d-urushi .chip { background: #22201e; color: #cfc7ba; }
+  .d-urushi .cal-d.today { background: #e6503a; color: #fffaf5; font-weight: 700; box-shadow: 0 2px 10px rgba(230,80,58,0.38); }
+  .d-urushi .cal-d.sel { background: rgba(235, 163, 54, 0.18); box-shadow: inset 0 0 0 1px #eba336; }
+  .d-urushi .dock { background: #0e0d0c; box-shadow: inset 0 1px 2px rgba(0,0,0,0.55); }
+  .d-urushi .dock-btn { color: #9c9489; }
+  .d-urushi .dock-btn.active { background: #262320; color: #f6f1e8; box-shadow: inset 0 1px 0 rgba(255, 238, 215, 0.18); }
+  .d-urushi .orb { color: #eba336; }
+
+  /* 3. Stepped Section Board */
+  .d-board .pill, .d-board .orb, .d-board .panel {
+    background: #15161a;
+    color: #f2f4f8;
+    box-shadow: 0 0 0 1px rgba(255,255,255,0.12), 0 10px 24px rgba(0,0,0,0.6);
+  }
+  .d-board .panel { border-radius: 14px; border-top: 3px solid #ef5b5b; padding-top: 9px; }
+  .d-board .chip { background: rgba(239, 91, 91, 0.18); color: #ff8a8a; border-radius: 6px; }
+  .d-board .cal-d { border-radius: 6px; }
+  .d-board .cal-d.today { background: #ef5b5b; color: #fff; font-weight: 700; }
+  .d-board .dock { background: #0e0f12; border-radius: 9px; gap: 4px; }
+  .d-board .dock-btn { border-radius: 6px; color: #8f96a6; }
+  .d-board .dock-btn.active { background: #24191b; color: #ff9c9c; box-shadow: inset 0 -2px 0 #ef5b5b; }
+  .d-board .orb { color: #ef5b5b; }
+
+  /* 4. Compact Utility Grid */
+  .d-dense .pill, .d-dense .orb, .d-dense .panel {
+    background: #111214;
+    color: #f1f3f5;
+    box-shadow: 0 0 0 1px #2d3139, 0 10px 22px rgba(0,0,0,0.65);
+  }
+  .d-dense .pill { height: 24px; border-radius: 6px; font-size: 10.5px; }
+  .d-dense .orb { width: 24px; height: 24px; border-radius: 6px; color: #e53935; }
+  .d-dense .panel { border-radius: 8px; gap: 6px; padding: 9px 10px 8px; }
+  .d-dense .p-head { padding-bottom: 5px; border-bottom: 1px solid #252830; font-size: 11.5px; }
+  .d-dense .chip { background: #1c1e24; color: #d5d9e2; border: 1px solid #2e323b; border-radius: 4px; }
+  .d-dense .cal-grid { gap: 1px; background: #22252d; border: 1px solid #22252d; border-radius: 4px; overflow: hidden; }
+  .d-dense .cal-dow, .d-dense .cal-d { background: #14161a; border-radius: 0; width: 100%; }
+  .d-dense .cal-d.today { background: #e53935; color: #fff; font-weight: 700; }
+  .d-dense .dock { background: #181a20; border: 1px solid #282c35; border-radius: 5px; padding: 2px; }
+  .d-dense .dock-btn { border-radius: 3px; color: #8c92a0; height: 22px; }
+  .d-dense .dock-btn.active { background: #e53935; color: #fff; }
+
+  /* 5. Canon: Matte Neutral Graphite */
+  .d-canon .pill, .d-canon .orb, .d-canon .panel {
+    background: #17181c;
+    color: #f5f5f7;
+    box-shadow: inset 0 1px 0 rgba(255,255,255,0.09), 0 0 0 1px rgba(255,255,255,0.11), 0 10px 24px rgba(0,0,0,0.58);
+  }
+  .d-canon .panel { border-radius: 18px; }
+  .d-canon .chip { background: #24262c; color: #d8dae0; }
+  .d-canon .cal-d.today { background: #ff453a; color: #fff; font-weight: 700; }
+  .d-canon .dock { background: #101114; }
+  .d-canon .dock-btn { color: #9a9da8; }
+  .d-canon .dock-btn.active { background: #292c34; color: #fff; }
+  .d-canon .orb { color: #0a84ff; }
+</style>
+</head>
+<body>
+<div class="grid">
+  <!-- 1. Assigned -->
+  <div class="card d-slate">
+    <div class="meta-head">
+      <span class="name">1. Midnight Slate Stationery</span>
+      <span class="kicker roll">The Roll</span>
+    </div>
+    <div class="stage">
+      <div class="pill-row">
+        <div class="pill">
+          <span>9:30</span>
+          <span style="opacity:.35">|</span>
+          <span style="color:#9eb5e8">2 tasks</span>
+          <span class="mini-dot" style="background:#3dd68c"></span>
+        </div>
+        <div class="orb"><span class="bars"><span></span><span></span><span></span></span></div>
+      </div>
+      <div class="panel">
+        <div class="p-head">
+          <span>December 2026</span>
+          <div class="p-head-right"><span class="chip">Today</span></div>
+        </div>
+        <div class="cal-grid">
+          <div class="cal-dow">M</div><div class="cal-dow">T</div><div class="cal-dow">W</div><div class="cal-dow">T</div><div class="cal-dow">F</div><div class="cal-dow">S</div><div class="cal-dow">S</div>
+          <div class="cal-d">14</div><div class="cal-d">15</div><div class="cal-d sel">16</div><div class="cal-d">17</div><div class="cal-d">18</div><div class="cal-d dim">19</div><div class="cal-d today">20</div>
+          <div class="cal-d">21</div><div class="cal-d">22</div><div class="cal-d dot" style="color:#f26666">23</div><div class="cal-d">24</div><div class="cal-d">25</div><div class="cal-d dim">26</div><div class="cal-d dim">27</div>
+        </div>
+        <div class="dock">
+          <div class="dock-btn active">Calendar</div>
+          <div class="dock-btn">Media</div>
+          <div class="dock-btn">Focus</div>
+          <div class="dock-btn">Tasks</div>
+        </div>
+      </div>
+    </div>
+    <div class="thesis">Layered opaque midnight-slate cardstock with tonal depth, cobalt active pill, and crisp coral date stamp.</div>
+    <div class="swatches">
+      <span class="sw" style="background:#141926"></span>
+      <span class="sw" style="background:#1e2639"></span>
+      <span class="sw" style="background:#6e9eff"></span>
+      <span class="sw" style="background:#f26666"></span>
+      <span class="sw" style="background:#eef2fa"></span>
+    </div>
+  </div>
+
+  <!-- 2. Pick -->
+  <div class="card d-urushi">
+    <div class="meta-head">
+      <span class="name">2. Urushi Obsidian &amp; Vermilion</span>
+      <span class="kicker pick">Impeccable's Pick</span>
+    </div>
+    <div class="stage">
+      <div class="pill-row">
+        <div class="pill">
+          <span>9:30</span>
+          <span style="opacity:.3">|</span>
+          <span style="color:#cfc7ba">2 tasks</span>
+          <span class="mini-dot" style="background:#46c280"></span>
+        </div>
+        <div class="orb"><span class="bars"><span></span><span></span><span></span></span></div>
+      </div>
+      <div class="panel">
+        <div class="p-head">
+          <span>December 2026</span>
+          <div class="p-head-right"><span class="chip">Today</span></div>
+        </div>
+        <div class="cal-grid">
+          <div class="cal-dow">M</div><div class="cal-dow">T</div><div class="cal-dow">W</div><div class="cal-dow">T</div><div class="cal-dow">F</div><div class="cal-dow">S</div><div class="cal-dow">S</div>
+          <div class="cal-d">14</div><div class="cal-d">15</div><div class="cal-d sel">16</div><div class="cal-d">17</div><div class="cal-d">18</div><div class="cal-d dim">19</div><div class="cal-d today">20</div>
+          <div class="cal-d">21</div><div class="cal-d">22</div><div class="cal-d dot" style="color:#e6503a">23</div><div class="cal-d">24</div><div class="cal-d">25</div><div class="cal-d dim">26</div><div class="cal-d dim">27</div>
+        </div>
+        <div class="dock">
+          <div class="dock-btn active">Calendar</div>
+          <div class="dock-btn">Media</div>
+          <div class="dock-btn">Focus</div>
+          <div class="dock-btn">Tasks</div>
+        </div>
+      </div>
+    </div>
+    <div class="thesis">Warm satin-obsidian lacquer, soft ivory typography, recessed warm wells, and a single vermilion seal accent.</div>
+    <div class="swatches">
+      <span class="sw" style="background:#161514"></span>
+      <span class="sw" style="background:#22201e"></span>
+      <span class="sw" style="background:#e6503a"></span>
+      <span class="sw" style="background:#eba336"></span>
+      <span class="sw" style="background:#f3efe6"></span>
+    </div>
+  </div>
+
+  <!-- 3. Competitive Challenger: Stepped Section Board -->
+  <div class="card d-board">
+    <div class="meta-head">
+      <span class="name">3. Stepped Section Board</span>
+      <span class="kicker">Alternate</span>
+    </div>
+    <div class="stage">
+      <div class="pill-row">
+        <div class="pill">
+          <span>9:30</span>
+          <span style="opacity:.3">|</span>
+          <span style="color:#c5ccd9">2 tasks</span>
+          <span class="mini-dot" style="background:#46c280"></span>
+        </div>
+        <div class="orb"><span class="bars"><span></span><span></span><span></span></span></div>
+      </div>
+      <div class="panel">
+        <div class="p-head">
+          <span>December 2026</span>
+          <div class="p-head-right"><span class="chip">Today</span></div>
+        </div>
+        <div class="cal-grid">
+          <div class="cal-dow">M</div><div class="cal-dow">T</div><div class="cal-dow">W</div><div class="cal-dow">T</div><div class="cal-dow">F</div><div class="cal-dow">S</div><div class="cal-dow">S</div>
+          <div class="cal-d">14</div><div class="cal-d">15</div><div class="cal-d">16</div><div class="cal-d">17</div><div class="cal-d">18</div><div class="cal-d dim">19</div><div class="cal-d today">20</div>
+          <div class="cal-d">21</div><div class="cal-d">22</div><div class="cal-d dot" style="color:#ef5b5b">23</div><div class="cal-d">24</div><div class="cal-d">25</div><div class="cal-d dim">26</div><div class="cal-d dim">27</div>
+        </div>
+        <div class="dock">
+          <div class="dock-btn active">Calendar</div>
+          <div class="dock-btn" style="color:#f472b6">Media</div>
+          <div class="dock-btn" style="color:#f0a020">Focus</div>
+          <div class="dock-btn" style="color:#60a5fa">Tasks</div>
+        </div>
+      </div>
+    </div>
+    <div class="thesis">Each of the 4 tools owns a crisp section color edge and active tab underline with snappy 90 ms switches.</div>
+    <div class="swatches">
+      <span class="sw" style="background:#15161a"></span>
+      <span class="sw" style="background:#ef5b5b"></span>
+      <span class="sw" style="background:#f472b6"></span>
+      <span class="sw" style="background:#f0a020"></span>
+      <span class="sw" style="background:#4c8dff"></span>
+    </div>
+  </div>
+
+  <!-- 4. Competitive Challenger: Compact Utility Grid -->
+  <div class="card d-dense">
+    <div class="meta-head">
+      <span class="name">4. Compact Utility Grid</span>
+      <span class="kicker">Alternate</span>
+    </div>
+    <div class="stage">
+      <div class="pill-row">
+        <div class="pill">
+          <span>9:30</span>
+          <span style="opacity:.35">|</span>
+          <span style="color:#c8cdd8">2 OPEN</span>
+          <span class="mini-dot" style="background:#e53935"></span>
+        </div>
+        <div class="orb"><span class="bars"><span></span><span></span><span></span></span></div>
+      </div>
+      <div class="panel">
+        <div class="p-head">
+          <span>DEC 2026</span>
+          <div class="p-head-right"><span class="chip">TODAY</span></div>
+        </div>
+        <div class="cal-grid">
+          <div class="cal-dow">M</div><div class="cal-dow">T</div><div class="cal-dow">W</div><div class="cal-dow">T</div><div class="cal-dow">F</div><div class="cal-dow">S</div><div class="cal-dow">S</div>
+          <div class="cal-d">14</div><div class="cal-d">15</div><div class="cal-d">16</div><div class="cal-d">17</div><div class="cal-d">18</div><div class="cal-d dim">19</div><div class="cal-d today">20</div>
+          <div class="cal-d">21</div><div class="cal-d">22</div><div class="cal-d dot" style="color:#e53935">23</div><div class="cal-d">24</div><div class="cal-d">25</div><div class="cal-d dim">26</div><div class="cal-d dim">27</div>
+        </div>
+        <div class="dock">
+          <div class="dock-btn active">CAL</div>
+          <div class="dock-btn">MED</div>
+          <div class="dock-btn">FOC</div>
+          <div class="dock-btn">TSK</div>
+        </div>
+      </div>
+    </div>
+    <div class="thesis">High-density ruled dark micro-modules with tight tabular type and utility-red markers; zero wasted pixels.</div>
+    <div class="swatches">
+      <span class="sw" style="background:#111214"></span>
+      <span class="sw" style="background:#1c1e24"></span>
+      <span class="sw" style="background:#e53935"></span>
+      <span class="sw" style="background:#2d3139"></span>
+      <span class="sw" style="background:#f1f3f5"></span>
+    </div>
+  </div>
+
+  <!-- 5. Canon -->
+  <div class="card canon d-canon">
+    <div class="stage">
+      <div class="pill-row">
+        <div class="pill">
+          <span>9:30</span>
+          <span style="opacity:.3">|</span>
+          <span style="color:#c2c4cc">2 tasks</span>
+          <span class="mini-dot" style="background:#30d158"></span>
+        </div>
+        <div class="orb"><span class="bars"><span></span><span></span><span></span></span></div>
+      </div>
+      <div class="panel">
+        <div class="p-head">
+          <span>December 2026</span>
+          <div class="p-head-right"><span class="chip">Today</span></div>
+        </div>
+        <div class="dock">
+          <div class="dock-btn active">Calendar</div>
+          <div class="dock-btn">Media</div>
+          <div class="dock-btn">Focus</div>
+          <div class="dock-btn">Tasks</div>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;flex-direction:column;gap:8px;">
+      <div class="meta-head">
+        <span class="name">5. Matte Neutral Graphite</span>
+        <span class="kicker">Category Standard</span>
+      </div>
+      <div class="thesis">Clean opaque neutral dark charcoal with standard system blue, red, and amber accents, refined spacing, and zero blur or transparency noise.</div>
+      <div class="swatches">
+        <span class="sw" style="background:#17181c"></span>
+        <span class="sw" style="background:#24262c"></span>
+        <span class="sw" style="background:#0a84ff"></span>
+        <span class="sw" style="background:#ff453a"></span>
+        <span class="sw" style="background:#f5f5f7"></span>
+      </div>
+    </div>
+  </div>
+</div>
+</body>
+</html>

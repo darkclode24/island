@@ -15,7 +15,7 @@ const visibilityStatus = document.getElementById('visibility-status');
 const testPulseBtn = document.getElementById('test-pulse');
 const toggleIslandBtn = document.getElementById('toggle-island');
 
-const defaultShortcutHint = 'Global key combo to toggle Island';
+const defaultShortcutHint = 'Click the shortcut to change it';
 let currentState = null;
 let recording = false;
 
@@ -23,6 +23,7 @@ function formatAccelerator(accelerator) {
   if (!accelerator) return 'Not set';
   return accelerator
     .replace(/CommandOrControl|Control/g, 'Ctrl')
+    .replace(/Super/g, 'Win')
     .replace(/\+/g, ' + ');
 }
 
@@ -80,7 +81,7 @@ function render(state) {
   launchAtLogin.disabled = !state.canLaunchAtLogin;
   launchAtLogin.checked = Boolean(state.launchAtLogin);
   loginHint.textContent = state.canLaunchAtLogin
-    ? 'Start Island automatically with Windows'
+    ? 'Start Island when you sign in to Windows'
     : 'Available in the installed Island app';
 
   hideFullscreen.checked = Boolean(state.hideInFullscreen);
@@ -90,14 +91,15 @@ function render(state) {
     button.setAttribute('aria-pressed', String(selected));
   });
   positionHint.textContent = state.horizontalPosition === 'custom'
-    ? 'Custom position (pick preset to snap)'
-    : 'Snap to edge or drag Island';
+    ? 'Custom position'
+    : 'Choose a preset or drag Island';
 
   topOffsetGroup.querySelectorAll('button').forEach((button) => {
     const selected = Number(button.dataset.offset) === state.topOffset;
     button.setAttribute('aria-pressed', String(selected));
   });
 
+  visibilityStatus.toggleAttribute('data-hidden', Boolean(state.hiddenByUser));
   visibilityStatus.textContent = state.hiddenByUser ? 'Island is hidden' : 'Island is visible';
   toggleIslandBtn.textContent = state.hiddenByUser ? 'Show now' : 'Hide now';
 }
@@ -118,8 +120,8 @@ shortcutBtn.addEventListener('click', () => {
   recording = true;
   shortcutBtn.setAttribute('data-recording', '');
   shortcutBtn.removeAttribute('data-empty');
-  shortcutBtn.textContent = 'Press keys...';
-  setHint('Include Ctrl, Alt, or Shift (Esc to cancel)');
+  shortcutBtn.textContent = 'Press a shortcut…';
+  setHint('Use Ctrl, Alt, or Shift. Press Esc to cancel.');
 });
 
 shortcutBtn.addEventListener('blur', () => {
