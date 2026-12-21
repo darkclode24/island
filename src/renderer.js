@@ -3,6 +3,7 @@
 const byId = (id) => document.getElementById(id);
 const island = document.querySelector('.island');
 const hoverZone = document.querySelector('.hover-zone');
+const rimLight = byId('rim-light');
 const completionWave = byId('completion-wave');
 const compact = document.querySelector('.compact');
 const expandedView = byId('expanded');
@@ -67,6 +68,7 @@ function selectTab(selectedTab, focus = false) {
   selectedTab.parentElement.style.setProperty('--selected', tabs.indexOf(selectedTab));
   if (changed && island.dataset.panel === 'panel-todo') updateTodoHeight();
   if (changed) {
+    closeFocusEditor();
     if (monthPickerOpen) setMonthPickerOpen(false);
     updateBrowserProgress();
     updateTimer();
@@ -112,6 +114,7 @@ function showExpandedView(expanded, restoreCompactFocus = false) {
   updateBrowserProgress();
   syncMediaPanelOpen();
   if (!expanded) {
+    closeFocusEditor();
     if (monthPickerOpen) setMonthPickerOpen(false);
     updateReminder(new Date());
   }
@@ -171,7 +174,7 @@ function scheduleCollapse() {
 
 function isEditing() {
   return draggingIsland || !calendarOverlay.hidden || (document.hasFocus()
-    && document.activeElement.matches('#todo-input, #event-input, .inline-edit'));
+    && document.activeElement.matches('#todo-input, #event-input, .inline-edit, #focus-editor *'));
 }
 
 function updatePointerInside(inside, x) {
@@ -261,6 +264,7 @@ function setIslandVisibility(visible) {
     showFallbackTimeout = setTimeout(reveal, 50);
   } else {
     hoverZone.removeEventListener('transitionend', onVisibilitySettled);
+    updateRimLight(null);
     clearTimeout(clockTimeout);
     updateBrowserProgress();
     updateTimer();
@@ -383,6 +387,22 @@ function finishIslandDrag(event) {
 window.addEventListener('pointerup', finishIslandDrag);
 window.addEventListener('pointercancel', finishIslandDrag);
 
+function updateRimLight(point) {
+  if (point) rimLight.style.setProperty('--rim-position', `${point.x}px ${point.y}px`);
+  rimLight.toggleAttribute('data-active', Boolean(point));
+}
+
+if (desktopWindow.fixedBounds && desktopWindow.onRimPosition) {
+  desktopWindow.onRimPosition(updateRimLight);
+} else {
+  hoverZone.addEventListener('pointermove', (event) => {
+    if (!wantsExpanded || event.pointerType === 'touch') return;
+    const rect = island.getBoundingClientRect();
+    updateRimLight({ x: event.clientX - rect.left, y: event.clientY - rect.top });
+  });
+  hoverZone.addEventListener('pointerleave', () => updateRimLight(null));
+}
+
 if (desktopWindow.fixedBounds && desktopWindow.onPointerZone) {
   desktopWindow.onPointerZone(updatePointerInside);
   const regionObserver = new ResizeObserver(sendPointerRegion);
@@ -423,9 +443,9 @@ document.addEventListener('keydown', (event) => {
     event.preventDefault();
     setMonthPickerOpen(false);
     calendarMonthButton.focus({ preventScroll: true });
-  } else if (focusView === 'settings' && island.dataset.panel === 'panel-focus') {
+  } else if (!focusEditor.hidden) {
     event.preventDefault();
-    closeFocusSettings(false);
+    closeFocusEditor(true);
   } else collapseIsland(true);
 });
 
@@ -464,6 +484,8 @@ function durationText(seconds) {
 
 const mediaIdle = byId('media-idle');
 const mediaTimeline = byId('media-timeline');
+const mediaElapsed = byId('media-elapsed');
+const mediaDuration = byId('media-duration');
 const mediaProgress = byId('media-progress');
 const mediaSeek = byId('media-seek');
 const browserPlayer = byId('browser-player');
@@ -577,6 +599,12 @@ function syncMediaTimeline(sessionChanged) {
   }
   const correction = !sessionChanged && sameDuration && mediaClock.rate === rate && rate ? difference : 0;
   mediaClock = { position, at: now, rate, correction: Math.abs(correction) < 0.5 ? correction : 0, duration: timeline.duration };
+  if (!sameDuration) {
+    const total = mediaTimeText(timeline.duration);
+    mediaDuration.textContent = total;
+    // Keep the seek target stationary as elapsed time gains a digit.
+    mediaTimeline.style.setProperty('--time-width', `${total.length}ch`);
+  }
   mediaTimeline.hidden = false;
   mediaSeek.hidden = !canSeek;
   if (canSeek) mediaProgress.setAttribute('aria-hidden', 'true');
@@ -632,8 +660,10 @@ function paintBrowserProgress() {
   if (mediaProgress.getAttribute('aria-valuenow') !== percent) {
     mediaProgress.setAttribute('aria-valuenow', percent);
   }
-  const valueText = `${mediaTimeText(position)} of ${mediaTimeText(duration)}`;
+  const elapsedText = mediaTimeText(position);
+  const valueText = `${elapsedText} of ${mediaDuration.textContent}`;
   if (mediaProgress.getAttribute('aria-valuetext') !== valueText) {
+    mediaElapsed.textContent = elapsedText;
     mediaProgress.setAttribute('aria-valuetext', valueText);
     mediaSeek.setAttribute('aria-valuetext', valueText);
   }
@@ -1096,8 +1126,7 @@ function renderCalendar() {
   const offset = (viewMonth.getDay() - firstWeekday + 7) % 7;
   const daysInMonth = localDate(year, month + 1, 0).getDate();
   const rows = Math.ceil((offset + daysInMonth) / 7);
-  const calendarHeight = Math.max(236, 118 + rows * 24 + (rows - 1) * 2);
-  hoverZone.style.setProperty('--calendar-height', `${calendarHeight}px`);
+  hoverZone.style.setProperty('--calendar-rows', rows);
   const buttons = [];
   calendarMonthButton.textContent = monthFormat.format(viewMonth);
   for (let day = 1; day <= daysInMonth; day++) {
@@ -1230,9 +1259,7 @@ function renderMonthlyEvents(added, resetScroll = false) {
   const activeEvents = events.filter((item) => !item.done);
   const activeRows = activeEvents.map((item) => createMonthlyRow(item, added));
 
-  monthlyCount.textContent = activeEvents.length
-    ? `${activeEvents.length} ${activeEvents.length === 1 ? 'event' : 'events'}`
-    : `${archivedEvents.length} archived`;
+  monthlyCount.textContent = activeEvents.length ? `${activeEvents.length} open` : '';
   monthlyList.replaceChildren(...activeRows);
   monthlyArchive.hidden = archivedEvents.length === 0;
   monthlyArchiveCount.textContent = String(archivedEvents.length);
@@ -1325,7 +1352,7 @@ function setEventTime(value) {
   eventTime = value;
   eventTimePill.textContent = value ?? '';
   eventTimePill.hidden = eventTimeSep.hidden = !value;
-  eventInput.placeholder = value ? 'Event title...' : 'Add event...';
+  eventInput.placeholder = value ? 'Event title' : 'Add an event';
   // Reserve the same six characters for "HH:MM " in both editing states.
   eventInput.maxLength = value ? 174 : 180;
   addEventButton.disabled = !eventInput.value.trim();
@@ -1567,30 +1594,29 @@ const durationMinutes = {
   break: validMinutes(savedDurations?.break, 'break') ?? defaultMinutes.break,
 };
 const focusPanel = byId('panel-focus');
-const focusTimerLayer = byId('focus-timer-layer');
-const focusSettingsLayer = byId('focus-settings-layer');
-const focusModeSwitch = byId('focus-mode-switch');
+const focusMain = byId('focus-main');
+const editDuration = byId('edit-duration');
+const focusEditor = byId('focus-editor');
+const focusValue = byId('focus-value');
+const focusUnit = byId('focus-unit');
+const focusDec = byId('focus-dec');
+const focusInc = byId('focus-inc');
+const focusSave = byId('focus-save');
+const focusHint = byId('focus-hint');
+let editorOpener;
 const focusTime = byId('focus-time');
 const focusToggle = byId('focus-toggle');
 const focusReset = byId('focus-reset');
 const focusStatus = byId('focus-status');
 const focusProgressFill = byId('focus-progress-fill');
 const sessionPipsEl = byId('session-pips');
-const focusSessions = byId('focus-sessions');
-const focusSettingsBtn = byId('focus-settings-btn');
-const focusSettingsDone = byId('focus-settings-done');
-const settingRowFocus = byId('setting-row-focus');
-const settingRowBreak = byId('setting-row-break');
-const settingRowSessions = byId('setting-row-sessions');
-const focusDurDec = byId('focus-dur-dec');
-const focusDurInc = byId('focus-dur-inc');
-const focusDurVal = byId('focus-dur-val');
-const breakDurDec = byId('break-dur-dec');
-const breakDurInc = byId('break-dur-inc');
-const breakDurVal = byId('break-dur-val');
-const sessionDec = byId('session-dec');
-const sessionInc = byId('session-inc');
-const sessionTargetVal = byId('session-target-val');
+const maxSessions = 12;
+const sessionPips = Array.from({ length: maxSessions }, () => {
+  const pip = document.createElement('span');
+  pip.className = 'session-pip';
+  sessionPipsEl.append(pip);
+  return pip;
+});
 const sessionClear = byId('session-clear');
 const compactFocus = byId('compact-focus');
 const compactFocusIcon = byId('compact-focus-icon');
@@ -1602,17 +1628,14 @@ let toneContext;
 let bellSetupTimeout;
 let bellSuspendTimeout;
 const savedTimer = readSaved(timerKey);
-let sessionTarget = Number.isInteger(savedTimer?.sessionTarget) && savedTimer.sessionTarget >= 1
-  && savedTimer.sessionTarget <= 12 ? savedTimer.sessionTarget : 4;
-let completedSessions = Number.isSafeInteger(savedTimer?.completedSessions) && savedTimer.completedSessions >= 0
-  ? savedTimer.completedSessions : 0;
-if (completedSessions > sessionTarget) completedSessions = (completedSessions - 1) % sessionTarget + 1;
+let sessionTarget = Number.isInteger(savedTimer?.sessionTarget)
+  && savedTimer.sessionTarget >= 1 && savedTimer.sessionTarget <= maxSessions
+  ? savedTimer.sessionTarget : maxSessions;
+// A smaller target should not erase sessions already completed.
+let completedSessions = Number.isSafeInteger(savedTimer?.completedSessions)
+  ? Math.min(maxSessions, Math.max(0, savedTimer.completedSessions)) : 0;
 
 const COMPACT_RING_C = 2 * Math.PI * 6;
-let focusView = 'timer';
-let draftFocusMinutes = durationMinutes.focus;
-let draftBreakMinutes = durationMinutes.break;
-let draftSessionTarget = sessionTarget;
 
 function validMinutes(value, mode) {
   return Number.isInteger(value) && value >= 1 && value <= durationLimit[mode] ? value : null;
@@ -2041,7 +2064,7 @@ function settleTimer(skipBell = false) {
     clearTimeout(timerTimeout);
     timerTimeout = undefined;
     timer = { ...timer, remainingMs: 0, endsAt: null };
-    if (timer.mode === 'focus') completedSessions = completedSessions === sessionTarget ? 1 : completedSessions + 1;
+    if (timer.mode === 'focus' && completedSessions < sessionTarget) completedSessions++;
     saveTimer();
     if (!skipBell) playTimerBell();
     syncTimerBell(true);
@@ -2074,37 +2097,22 @@ function isFocusPanelVisible() {
 let lastSessionPipsSig = '';
 
 function renderSessionPips(running) {
-  const sig = `${sessionTarget}|${completedSessions}|${running}|${timer.mode}`;
-  if (sig === lastSessionPipsSig) return;
+  const current = running && timer.mode === 'focus' ? completedSessions : -1;
+  const target = editorOpener === sessionPipsEl && focusValue.validity.valid
+    ? focusValue.valueAsNumber : sessionTarget;
+  const sig = `${completedSessions}|${current}|${target}`;
+  if (lastSessionPipsSig === sig) return;
   lastSessionPipsSig = sig;
-  sessionPipsEl.innerHTML = '';
-  if (sessionTarget <= 6) {
-    sessionPipsEl.hidden = false;
-    focusSessions.hidden = true;
-    for (let i = 0; i < sessionTarget; i++) {
-      const pip = document.createElement('span');
-      pip.className = 'session-pip';
-      pip.dataset.filled = String(i < completedSessions);
-      pip.dataset.current = String(i === completedSessions && running && timer.mode === 'focus');
-      sessionPipsEl.appendChild(pip);
-    }
-  } else {
-    sessionPipsEl.hidden = true;
-    focusSessions.hidden = false;
-  }
-}
-
-function syncSettingsUI() {
-  focusDurVal.textContent = `${draftFocusMinutes} min`;
-  breakDurVal.textContent = `${draftBreakMinutes} min`;
-  sessionTargetVal.textContent = String(draftSessionTarget);
-  focusDurDec.disabled = draftFocusMinutes <= 1;
-  focusDurInc.disabled = draftFocusMinutes >= durationLimit.focus;
-  breakDurDec.disabled = draftBreakMinutes <= 1;
-  breakDurInc.disabled = draftBreakMinutes >= durationLimit.break;
-  sessionDec.disabled = draftSessionTarget <= 1;
-  sessionInc.disabled = draftSessionTarget >= 12;
-  sessionClear.hidden = completedSessions === 0;
+  const summary = `Edit session target. ${completedSessions} completed, target ${target}`;
+  sessionPipsEl.title = summary;
+  sessionPipsEl.setAttribute('aria-label', summary);
+  sessionPipsEl.style.setProperty('--session-columns', target <= 6 ? target : Math.ceil(target / 2));
+  sessionClear.disabled = completedSessions === 0;
+  sessionPips.forEach((pip, index) => {
+    pip.hidden = index >= target;
+    pip.toggleAttribute('data-filled', index < completedSessions);
+    pip.toggleAttribute('data-current', index === current);
+  });
 }
 
 function scheduleTimerTick(remainingMs) {
@@ -2130,14 +2138,14 @@ function updateTimer(skipBell = false) {
   const countdown = durationText(Math.ceil(remainingMs / 1000)).padStart(5, '0');
   const frac = duration > 0 ? remainingMs / duration : 0;
 
-  focusPanel.dataset.view = focusView;
   focusPanel.dataset.running = String(running);
   focusPanel.dataset.idle = String(isIdle);
-  focusModeSwitch.dataset.mode = timer.mode;
-  focusTimerLayer.inert = focusView !== 'timer';
-  focusSettingsLayer.inert = focusView !== 'settings';
-
-  if (focusTime.textContent !== countdown) focusTime.textContent = countdown;
+  const editLabel = `Edit ${timer.mode} duration`;
+  if (focusTime.textContent !== countdown || editDuration.title !== editLabel) {
+    focusTime.textContent = countdown;
+    editDuration.title = editLabel;
+    editDuration.setAttribute('aria-label', `${editLabel}, ${countdown} remaining`);
+  }
   if (focusToggle.getAttribute('aria-label') !== label) {
     focusToggle.setAttribute('aria-label', label);
   }
@@ -2145,12 +2153,7 @@ function updateTimer(skipBell = false) {
   focusReset.disabled = isIdle;
   focusProgressFill.style.transform = `scaleX(${Math.max(0, Math.min(1, frac)).toFixed(4)})`;
 
-  const counter = `${completedSessions}/${sessionTarget}`;
-  if (focusSessions.textContent !== counter) {
-    focusSessions.textContent = counter;
-  }
   renderSessionPips(running);
-  if (focusView === 'settings') syncSettingsUI();
 
   const status = complete ? `${timer.mode === 'focus' ? 'Focus' : 'Break'} complete` : '';
   if (focusStatus.textContent !== status) focusStatus.textContent = status;
@@ -2194,80 +2197,101 @@ function resetTimer(mode = timer.mode) {
   updateTimer();
 }
 
-function openFocusSettings() {
-  settleTimer();
-  draftFocusMinutes = durationMinutes.focus;
-  draftBreakMinutes = durationMinutes.break;
-  draftSessionTarget = sessionTarget;
-  focusView = 'settings';
-  syncSettingsUI();
-  updateTimer();
-}
-
-function closeFocusSettings(commit) {
-  if (commit) {
-    const durChanged = draftFocusMinutes !== durationMinutes.focus
-      || draftBreakMinutes !== durationMinutes.break;
-    const targetChanged = draftSessionTarget !== sessionTarget;
-    durationMinutes.focus = draftFocusMinutes;
-    durationMinutes.break = draftBreakMinutes;
-    sessionTarget = draftSessionTarget;
-    if (completedSessions > sessionTarget) completedSessions = sessionTarget;
-    localStorage.setItem(durationKey, JSON.stringify(durationMinutes));
-    if (durChanged) {
-      timer = newTimer(timer.mode);
-      syncTimerBell();
-    }
-    if (durChanged || targetChanged) saveTimer();
-  }
-  focusView = 'timer';
-  updateTimer();
-}
-
-function stepDraftDuration(mode, delta, button) {
-  if (mode === 'focus') {
-    draftFocusMinutes = Math.max(1, Math.min(durationLimit.focus, draftFocusMinutes + delta));
+function syncFocusEditor() {
+  const sessions = editorOpener === sessionPipsEl;
+  const value = focusValue.valueAsNumber;
+  const max = Number(focusValue.max);
+  const valid = focusValue.validity.valid;
+  focusDec.disabled = value <= 1;
+  focusInc.disabled = value >= max;
+  focusSave.disabled = !valid;
+  focusValue.setAttribute('aria-invalid', String(!valid));
+  focusUnit.textContent = sessions ? (value === 1 ? 'session' : 'sessions') : 'min';
+  if (!valid) {
+    focusHint.textContent = `Enter a whole number from 1 to ${max}`;
+  } else if (sessions) {
+    focusHint.textContent = `Session target · 1 to ${max}`;
   } else {
-    draftBreakMinutes = Math.max(1, Math.min(durationLimit.break, draftBreakMinutes + delta));
+    const willReset = value !== durationMinutes[timer.mode] && focusPanel.dataset.idle === 'false';
+    focusHint.textContent = willReset ? 'Saving resets the current timer' : `1 to ${max} minutes`;
   }
-  syncSettingsUI();
-  if (button) button.blur();
+  if (sessions) renderSessionPips(timer.endsAt !== null);
 }
 
-function stepDraftSessions(delta, button) {
-  draftSessionTarget = Math.max(1, Math.min(12, draftSessionTarget + delta));
-  syncSettingsUI();
-  if (button) button.blur();
+function closeFocusEditor(restoreFocus = false) {
+  if (!editorOpener) return;
+  const opener = editorOpener;
+  editorOpener = undefined;
+  focusEditor.hidden = true;
+  focusMain.hidden = false;
+  if (opener === sessionPipsEl) {
+    sessionPipsEl.setAttribute('aria-expanded', 'false');
+    renderSessionPips(timer.endsAt !== null);
+  }
+  if (restoreFocus) opener.focus({ preventScroll: true });
 }
 
-focusSettingsBtn.addEventListener('click', (event) => {
-  openFocusSettings();
-  if (event.detail > 0) focusSettingsBtn.blur();
+function openFocusEditor(opener) {
+  if (editorOpener === opener) {
+    closeFocusEditor(true);
+    return;
+  }
+  editorOpener = opener;
+  const sessions = opener === sessionPipsEl;
+  const label = sessions ? 'session target' : `${timer.mode} duration`;
+  sessionPipsEl.setAttribute('aria-expanded', String(sessions));
+  focusValue.max = sessions ? maxSessions : durationLimit[timer.mode];
+  focusValue.value = sessions ? sessionTarget : durationMinutes[timer.mode];
+  focusValue.setAttribute('aria-label', sessions ? 'Session target' : `${timer.mode} minutes`);
+  focusDec.setAttribute('aria-label', `Decrease ${label}`);
+  focusInc.setAttribute('aria-label', `Increase ${label}`);
+  focusSave.setAttribute('aria-label', `Save ${label}`);
+  syncFocusEditor();
+  focusMain.hidden = true;
+  focusEditor.hidden = false;
+  focusValue.focus({ preventScroll: true });
+  focusValue.select();
+}
+
+editDuration.addEventListener('click', () => openFocusEditor(editDuration));
+sessionPipsEl.addEventListener('click', () => openFocusEditor(sessionPipsEl));
+focusValue.addEventListener('input', syncFocusEditor);
+focusEditor.addEventListener('submit', (event) => {
+  event.preventDefault();
+  if (!editorOpener || !focusValue.validity.valid) return;
+  const value = focusValue.valueAsNumber;
+  if (editorOpener === sessionPipsEl) {
+    if (sessionTarget !== value) {
+      sessionTarget = value;
+      saveTimer();
+      updateTimer();
+    }
+  } else if (value !== durationMinutes[timer.mode]) {
+    durationMinutes[timer.mode] = value;
+    localStorage.setItem(durationKey, JSON.stringify(durationMinutes));
+    resetTimer();
+  }
+  closeFocusEditor(true);
 });
 
-focusSettingsDone.addEventListener('click', (event) => {
-  closeFocusSettings(true);
-  if (event.detail > 0) focusSettingsDone.blur();
-});
+byId('focus-cancel').addEventListener('click', () => closeFocusEditor(true));
 
-focusDurDec.addEventListener('click', (event) => {
-  stepDraftDuration('focus', -(event.shiftKey ? 1 : 5), event.detail > 0 ? focusDurDec : null);
-});
-focusDurInc.addEventListener('click', (event) => {
-  stepDraftDuration('focus', event.shiftKey ? 1 : 5, event.detail > 0 ? focusDurInc : null);
-});
-breakDurDec.addEventListener('click', (event) => {
-  stepDraftDuration('break', -1, event.detail > 0 ? breakDurDec : null);
-});
-breakDurInc.addEventListener('click', (event) => {
-  stepDraftDuration('break', 1, event.detail > 0 ? breakDurInc : null);
-});
-sessionDec.addEventListener('click', (event) => {
-  stepDraftSessions(-1, event.detail > 0 ? sessionDec : null);
-});
-sessionInc.addEventListener('click', (event) => {
-  stepDraftSessions(1, event.detail > 0 ? sessionInc : null);
-});
+function stepFocusValue(direction, fine) {
+  const sessions = editorOpener === sessionPipsEl;
+  const step = !sessions && timer.mode === 'focus' && !fine ? 5 : 1;
+  const saved = sessions ? sessionTarget : durationMinutes[timer.mode];
+  const value = focusValue.validity.valid ? focusValue.valueAsNumber : saved;
+  focusValue.value = Math.min(Number(focusValue.max), Math.max(1, value + direction * step));
+  syncFocusEditor();
+}
+
+focusDec.addEventListener('click', (event) => stepFocusValue(-1, event.shiftKey));
+focusInc.addEventListener('click', (event) => stepFocusValue(1, event.shiftKey));
+focusEditor.querySelector('.focus-stepper').addEventListener('wheel', (event) => {
+  event.preventDefault();
+  stepFocusValue(-Math.sign(event.deltaY), event.shiftKey);
+}, { passive: false });
+
 sessionClear.addEventListener('click', (event) => {
   settleTimer();
   if (completedSessions !== 0) {
@@ -2278,27 +2302,9 @@ sessionClear.addEventListener('click', (event) => {
   if (event.detail > 0) sessionClear.blur();
 });
 
-settingRowFocus.addEventListener('wheel', (event) => {
-  if (focusView !== 'settings') return;
-  event.preventDefault();
-  const dir = event.deltaY < 0 ? 1 : -1;
-  stepDraftDuration('focus', dir * (event.shiftKey ? 1 : 5));
-}, { passive: false });
-
-settingRowBreak.addEventListener('wheel', (event) => {
-  if (focusView !== 'settings') return;
-  event.preventDefault();
-  stepDraftDuration('break', event.deltaY < 0 ? 1 : -1);
-}, { passive: false });
-
-settingRowSessions.addEventListener('wheel', (event) => {
-  if (focusView !== 'settings') return;
-  event.preventDefault();
-  stepDraftSessions(event.deltaY < 0 ? 1 : -1);
-}, { passive: false });
-
 for (const button of modeButtons) {
   button.addEventListener('click', (event) => {
+    closeFocusEditor();
     if (timer.mode !== button.dataset.mode) resetTimer(button.dataset.mode);
     if (event.detail > 0) button.blur();
   });
@@ -2322,14 +2328,6 @@ focusToggle.addEventListener('click', (event) => {
 focusReset.addEventListener('click', (event) => {
   resetTimer();
   if (event.detail > 0) focusReset.blur();
-});
-
-document.addEventListener('keydown', (event) => {
-  if (focusView !== 'settings' || !isFocusPanelVisible() || event.isComposing) return;
-  if (event.key === 'Enter' && !event.target?.closest?.('button')) {
-    event.preventDefault();
-    closeFocusSettings(true);
-  }
 });
 
 const todoKey = 'island.todos';

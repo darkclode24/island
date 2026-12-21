@@ -7,6 +7,9 @@ contextBridge.exposeInMainWorld('islandWindow', {
   onPointerZone: (callback) => {
     ipcRenderer.on('island:pointer-zone', (_event, inside, x) => callback(inside, x));
   },
+  onRimPosition: (callback) => {
+    ipcRenderer.on('island:rim-position', (_event, point) => callback(point));
+  },
   onOpen: (callback) => {
     ipcRenderer.on('island:open', () => callback());
   },

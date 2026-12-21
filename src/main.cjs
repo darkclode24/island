@@ -9,6 +9,7 @@ const onWindows = process.platform === 'win32';
 const fixedBounds = onWindows || process.platform === 'darwin';
 const iconPath = path.join(__dirname, 'icon.ico');
 const hoverGrace = 44;
+const rimLightRadius = 68; // Matches the .rim-light mask in styles.css.
 const centerPullRadius = 96;
 const centerEngageRadius = 42;
 const centerReleaseRadius = 60;
@@ -48,6 +49,7 @@ let showSettleTimer;
 let pointerTimer;
 let pointerInterval;
 let lastCursor;
+let lastRimPoint = null;
 let cursorMovedAt = 0;
 let pointerRegion;
 let pointerOrigin;
@@ -595,6 +597,7 @@ function finishHide() {
 function stopPointerPoll() {
   clearTimeout(pointerTimer);
   pointerTimer = undefined;
+  lastRimPoint = null;
 }
 
 function schedulePointerPoll(delay) {
@@ -723,6 +726,22 @@ function readSurface(region) {
   return undefined;
 }
 
+// The transparent margin passes clicks through, so DOM pointer events stop at the rim.
+function updateRimPosition(x, y) {
+  if (!pointerRegion.expanded && !lastRimPoint) return;
+  const localX = x - pointerRegion.x;
+  const localY = y - pointerRegion.y;
+  const edgeDistance = Math.min(localX, localY, pointerRegion.width - localX, pointerRegion.height - localY);
+  if (pointerRegion.expanded && edgeDistance < rimLightRadius && pointInGrace(x, y, pointerRegion)) {
+    if (localX === lastRimPoint?.x && localY === lastRimPoint?.y) return;
+    lastRimPoint = { x: localX, y: localY };
+  } else {
+    if (!lastRimPoint) return;
+    lastRimPoint = null;
+  }
+  island.webContents.send('island:rim-position', lastRimPoint);
+}
+
 function updatePointerZone() {
   pointerTimer = undefined;
   if (isHidden() || quitting || !island || island.isDestroyed()) return;
@@ -769,6 +788,7 @@ function updatePointerZone() {
     insideZone = zone;
     island.webContents.send('island:pointer-zone', zone, x);
   }
+  updateRimPosition(x, y);
   const nearIsland = visual || zone || Boolean(shrinkHold)
     || (y >= -hoverGrace - 20 && y <= windowSizes.expanded.height + hoverGrace + 60
       && x >= -hoverGrace - 60 && x <= windowSizes.expanded.width + hoverGrace + 60);
