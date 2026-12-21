@@ -34,6 +34,8 @@ let lastPointerSignature = '';
 let clockTimeout;
 let timerTimeout;
 let lastCompactLabel = '';
+let compactTimerLabel = '';
+let pillTimerState = 'idle';
 let draggingIsland = false;
 let suppressClickUntil = 0;
 let dragCandidate = null;
@@ -535,11 +537,12 @@ function updateCompactDetails() {
   const hasMedia = Boolean(browserMedia);
   const orbChanged = compactBrowser.hidden !== !hasMedia;
   compactBrowser.hidden = !hasMedia;
-  const hasOtherDetail = !compactFocus.hidden || !compactTasks.hidden || !compactEvent.hidden;
+  const hasOtherDetail = !compactTasks.hidden || !compactEvent.hidden;
   compactBrowserTitleWrap.hidden = !hasMedia || hasOtherDetail;
   expandButton.dataset.idle = String(!hasOtherDetail && compactBrowserTitleWrap.hidden);
   const visibleStatus = [...expandButton.children, compactBrowser].filter((item) => item && !item.hidden)
     .map((item) => (item.dataset.label || item.textContent).trim()).filter(Boolean);
+  if (compactTimerLabel) visibleStatus.push(compactTimerLabel);
   const label = ['Expand Island', ...visibleStatus].join('. ');
   if (label !== lastCompactLabel) {
     lastCompactLabel = label;
@@ -1618,11 +1621,13 @@ const sessionPips = Array.from({ length: maxSessions }, () => {
   return pip;
 });
 const sessionClear = byId('session-clear');
-const compactFocus = byId('compact-focus');
-const compactFocusIcon = byId('compact-focus-icon');
-const compactFocusRing = byId('compact-focus-ring');
-const compactFocusProgress = byId('compact-focus-progress');
-const compactFocusBreakArc = byId('compact-focus-break-arc');
+const pillTimer = byId('pill-timer');
+const pillTimerSvg = byId('pill-timer-svg');
+const pillTimerBreakMask = byId('pill-timer-break-mask');
+const pillTimerMaskArc = byId('pill-timer-mask-arc');
+const pillTimerTrack = byId('pill-timer-track');
+const pillTimerProgress = byId('pill-timer-progress');
+const pillTimerBreakProgress = byId('pill-timer-break-progress');
 const modeButtons = [...document.querySelectorAll('.focus-mode-switch [data-mode]')];
 let toneContext;
 let bellSetupTimeout;
@@ -1635,7 +1640,76 @@ let sessionTarget = Number.isInteger(savedTimer?.sessionTarget)
 let completedSessions = Number.isSafeInteger(savedTimer?.completedSessions)
   ? Math.min(maxSessions, Math.max(0, savedTimer.completedSessions)) : 0;
 
-const COMPACT_RING_C = 2 * Math.PI * 6;
+const PILL_RING_INSET = 0.5;
+const PILL_RING_PATH_LEN = 10000;
+let lastPillRingW = 0;
+let lastPillRingH = 0;
+let lastPillRingMode = '';
+let lastPillRingProgress = -1;
+
+function capsulePath(w, h, inset = PILL_RING_INSET) {
+  const r = Math.max(0.5, h / 2 - inset);
+  const cx = w / 2;
+  const xL = Math.min(cx, inset + r);
+  const xR = Math.max(cx, w - inset - r);
+  const yTop = inset;
+  const yBot = h - inset;
+  return `M ${cx.toFixed(2)} ${yTop.toFixed(2)} L ${xR.toFixed(2)} ${yTop.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 0 1 ${xR.toFixed(2)} ${yBot.toFixed(2)} L ${xL.toFixed(2)} ${yBot.toFixed(2)} A ${r.toFixed(2)} ${r.toFixed(2)} 0 0 1 ${xL.toFixed(2)} ${yTop.toFixed(2)} Z`;
+}
+
+function capsulePerimeter(w, h, inset = PILL_RING_INSET) {
+  const r = Math.max(0.5, h / 2 - inset);
+  const straight = Math.max(0, w - 2 * (inset + r));
+  return 2 * straight + 2 * Math.PI * r;
+}
+
+function syncPillTimerGeometry(width, height) {
+  const w = Number.isFinite(width) && width > 0 ? width : (pillTimer.offsetWidth || compactWidth || 72);
+  const h = Number.isFinite(height) && height > 0 ? height : (pillTimer.offsetHeight || compactHeight || 34);
+  if (w <= 0 || h <= 0) return;
+  const rw = Math.round(w * 4) / 4;
+  const rh = Math.round(h * 4) / 4;
+  if (rw === lastPillRingW && rh === lastPillRingH) return;
+  lastPillRingW = rw;
+  lastPillRingH = rh;
+
+  const d = capsulePath(rw, rh);
+  pillTimerSvg.setAttribute('viewBox', `0 0 ${rw} ${rh}`);
+  pillTimerBreakMask.setAttribute('x', '-4');
+  pillTimerBreakMask.setAttribute('y', '-4');
+  pillTimerBreakMask.setAttribute('width', String(rw + 8));
+  pillTimerBreakMask.setAttribute('height', String(rh + 8));
+  pillTimerTrack.setAttribute('d', d);
+  pillTimerProgress.setAttribute('d', d);
+  pillTimerBreakProgress.setAttribute('d', d);
+  pillTimerMaskArc.setAttribute('d', d);
+
+  // Even dash count keeps 12/3/6/9 o'clock symmetric with zero seam at top center.
+  const perimeter = capsulePerimeter(rw, rh);
+  const dashCount = Math.max(12, 2 * Math.round(perimeter / 16));
+  const period = perimeter / dashCount;
+  const dashLen = Math.max(1.2, period * 0.34);
+  const dashGap = period - dashLen;
+  pillTimer.style.setProperty('--break-dash', `${dashLen.toFixed(2)} ${dashGap.toFixed(2)}`);
+  pillTimer.style.setProperty('--break-offset', `${(-dashGap / 2).toFixed(2)}`);
+}
+
+function setPillTimerProgress(progress, instant = false) {
+  const clamped = Math.max(0, Math.min(1, progress));
+  const offset = (PILL_RING_PATH_LEN * (1 - clamped)).toFixed(1);
+  if (pillTimerProgress.style.strokeDashoffset === offset) return;
+  if (instant) {
+    pillTimerProgress.style.transition = 'none';
+    pillTimerMaskArc.style.transition = 'none';
+  }
+  pillTimerProgress.style.strokeDashoffset = offset;
+  pillTimerMaskArc.style.strokeDashoffset = offset;
+  if (instant) {
+    pillTimerProgress.getBoundingClientRect();
+    pillTimerProgress.style.transition = '';
+    pillTimerMaskArc.style.transition = '';
+  }
+}
 
 function validMinutes(value, mode) {
   return Number.isInteger(value) && value >= 1 && value <= durationLimit[mode] ? value : null;
@@ -2049,13 +2123,23 @@ function playCompletionWave(fromHidden = false) {
 
 function pulseIslandBorder() {
   if (!islandVisible || reducedMotion.matches) return;
+  const timing = { duration: 1150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
   island.animate([
     { scale: 1, borderColor: 'rgba(255, 255, 255, 0.11)', boxShadow: '0 4px 10px #0008' },
     { scale: 1.012, borderColor: '#9fb4d0', boxShadow: '0 5px 18px #d8e8ff20, 0 0 0 1px #ffffff24', offset: 0.14 },
     { scale: 1.02, borderColor: '#dce8f8', boxShadow: '0 6px 26px #dcecff32, 0 0 0 1px #ffffff42', offset: 0.28 },
     { scale: 0.998, borderColor: '#4c5664', boxShadow: '0 4px 12px #0009', offset: 0.62 },
     { scale: 1, borderColor: 'rgba(255, 255, 255, 0.11)', boxShadow: '0 4px 10px #0008' },
-  ], { duration: 1150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+  ], timing);
+  if (!wantsExpanded && pillTimerState !== 'idle') {
+    pillTimer.animate([
+      { scale: 1 },
+      { scale: 1.012, offset: 0.14 },
+      { scale: 1.02, offset: 0.28 },
+      { scale: 0.998, offset: 0.62 },
+      { scale: 1 },
+    ], timing);
+  }
 }
 
 function settleTimer(skipBell = false) {
@@ -2072,22 +2156,6 @@ function settleTimer(skipBell = false) {
     pulseIslandBorder();
   }
   return remainingMs;
-}
-
-const dialArcDash = new WeakMap();
-const dialArcOffset = new WeakMap();
-
-function setDialArc(circleEl, circumference, fraction) {
-  const f = Math.max(0, Math.min(1, fraction));
-  if (dialArcDash.get(circleEl) !== circumference) {
-    dialArcDash.set(circleEl, circumference);
-    circleEl.style.strokeDasharray = `${circumference}`;
-  }
-  const offset = (circumference * (1 - f)).toFixed(2);
-  if (dialArcOffset.get(circleEl) !== offset) {
-    dialArcOffset.set(circleEl, offset);
-    circleEl.style.strokeDashoffset = offset;
-  }
 }
 
 function isFocusPanelVisible() {
@@ -2159,25 +2227,44 @@ function updateTimer(skipBell = false) {
   if (focusStatus.textContent !== status) focusStatus.textContent = status;
   focusStatus.hidden = !status;
 
-  const hideCompact = isIdle;
-  const paused = !running && !complete && !hideCompact;
-  const pauseChanged = compactFocus.hasAttribute('data-paused') !== paused;
-  if (pauseChanged) compactFocus.toggleAttribute('data-paused', paused);
-  if (compactFocus.dataset.mode !== timer.mode) {
-    compactFocus.dataset.mode = timer.mode;
+  const prevState = pillTimerState;
+  const nextState = isIdle ? 'idle' : complete ? 'complete' : running ? 'running' : 'paused';
+  const stateChanged = nextState !== prevState;
+  const modeChanged = timer.mode !== lastPillRingMode;
+  pillTimerState = nextState;
+  lastPillRingMode = timer.mode;
+  if (pillTimer.dataset.state !== nextState) pillTimer.dataset.state = nextState;
+  if (pillTimer.dataset.mode !== timer.mode) pillTimer.dataset.mode = timer.mode;
+
+  const elapsedProgress = complete ? 1 : isIdle ? 0 : Math.max(0, Math.min(1, 1 - frac));
+  const visualProgress = complete
+    ? 1
+    : isIdle
+      ? 0
+      : (timer.mode === 'focus' ? Math.max(0.002, elapsedProgress) : elapsedProgress);
+
+  if (nextState !== 'idle') {
+    syncPillTimerGeometry();
+    const snap = stateChanged || modeChanged || prevState === 'idle' || prevState === 'complete'
+      || visualProgress < lastPillRingProgress;
+    setPillTimerProgress(visualProgress, snap);
+  } else if (stateChanged) {
+    setPillTimerProgress(0, true);
   }
-  if (compactFocusIcon.hidden !== !complete) compactFocusIcon.hidden = !complete;
-  compactFocusRing.toggleAttribute('hidden', complete);
-  setDialArc(compactFocusProgress, COMPACT_RING_C, frac);
-  setDialArc(compactFocusBreakArc, COMPACT_RING_C, frac);
-  const compactLabel = paused
-    ? `Paused, ${countdown}`
-    : complete
-      ? `${status}, ${completedSessions} of ${sessionTarget} sessions`
-      : `${timer.mode === 'break' ? 'Break' : 'Focus'}, ${countdown}`;
-  if (pauseChanged || compactFocus.hidden !== hideCompact || compactFocus.dataset.label !== compactLabel) {
-    compactFocus.dataset.label = compactLabel;
-    compactFocus.hidden = hideCompact;
+  lastPillRingProgress = visualProgress;
+
+  const targetClockTab = isIdle ? 'calendar' : 'focus';
+  if (compactTime.dataset.tab !== targetClockTab) compactTime.dataset.tab = targetClockTab;
+
+  const nextTimerLabel = isIdle
+    ? ''
+    : nextState === 'paused'
+      ? `Paused, ${countdown}`
+      : complete
+        ? `${status}, ${completedSessions} of ${sessionTarget} sessions`
+        : `${timer.mode === 'break' ? 'Break' : 'Focus'}, ${countdown}`;
+  if (nextTimerLabel !== compactTimerLabel) {
+    compactTimerLabel = nextTimerLabel;
     updateCompactDetails();
   }
 
@@ -2659,6 +2746,18 @@ measureCompactWidth();
 // The observed contents size their parent, which has its own pointer-region observer.
 // Commit the new pill size outside the current ResizeObserver delivery.
 new ResizeObserver(() => requestAnimationFrame(measureCompactWidth)).observe(compact);
+new ResizeObserver((entries) => {
+  if (pillTimerState === 'idle') return;
+  const box = entries[0]?.borderBoxSize?.[0];
+  const w = box ? box.inlineSize : pillTimer.offsetWidth;
+  const h = box ? box.blockSize : pillTimer.offsetHeight;
+  syncPillTimerGeometry(w, h);
+}).observe(pillTimer);
+pillTimer.addEventListener('transitionend', (event) => {
+  if (pillTimerState !== 'idle' && (event.propertyName === 'width' || event.propertyName === 'height')) {
+    syncPillTimerGeometry();
+  }
+});
 
 // Keep the caret in the input's positioning context, including inside scrolled rows.
 (() => {

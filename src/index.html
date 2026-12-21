@@ -29,20 +29,6 @@
         <span class="compact-zone compact-detail compact-media-only" id="compact-browser-title-wrap" data-tab="media" hidden>
           <span class="compact-media-title" id="compact-browser-title"></span>
         </span>
-        <span class="compact-zone compact-detail" id="compact-focus" data-tab="focus" data-mode="focus" hidden>
-          <i class="icon icon-circle-check compact-focus-icon" id="compact-focus-icon" aria-hidden="true" hidden></i>
-          <svg class="compact-focus-ring" id="compact-focus-ring" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true">
-            <defs>
-              <mask id="compact-focus-break-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="16" height="16">
-                <circle class="compact-focus-mask-arc" id="compact-focus-break-arc" cx="8" cy="8" r="6" transform="rotate(-90 8 8)"></circle>
-              </mask>
-            </defs>
-            <circle class="compact-focus-track" cx="8" cy="8" r="6" pathLength="100" transform="rotate(-90 8 8)"></circle>
-            <circle class="compact-focus-progress" id="compact-focus-progress" cx="8" cy="8" r="6" transform="rotate(-90 8 8)"></circle>
-            <circle class="compact-focus-break-progress" cx="8" cy="8" r="6" pathLength="100" transform="rotate(-90 8 8)" mask="url(#compact-focus-break-mask)"></circle>
-            <path class="compact-focus-pause" d="M6.5 5.5v5m3-5v5" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"/>
-          </svg>
-        </span>
       </button>
     </div>
 
@@ -252,6 +238,18 @@
     </div>
   </main>
   <div class="rim-light" id="rim-light" aria-hidden="true"></div>
+  <div class="pill-timer" id="pill-timer" data-state="idle" data-mode="focus" aria-hidden="true">
+    <svg class="pill-timer-svg" id="pill-timer-svg" overflow="visible" aria-hidden="true">
+      <defs>
+        <mask id="pill-timer-break-mask" maskUnits="userSpaceOnUse">
+          <path class="pill-timer-mask-arc" id="pill-timer-mask-arc" pathLength="10000"></path>
+        </mask>
+      </defs>
+      <path class="pill-timer-track" id="pill-timer-track"></path>
+      <path class="pill-timer-progress" id="pill-timer-progress" pathLength="10000"></path>
+      <path class="pill-timer-break-progress" id="pill-timer-break-progress" mask="url(#pill-timer-break-mask)"></path>
+    </svg>
+  </div>
   <button class="compact-orb compact-now-playing" id="compact-browser" type="button" data-tab="media" data-playing="false" aria-label="Open media controls" hidden>
     <span class="media-wave mini-wave" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
   </button>

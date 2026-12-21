@@ -392,6 +392,208 @@ body[data-companion="left"] .monthly-surface {
 
 .island[data-expanded="false"] + .rim-light { display: none; }
 
+.pill-timer {
+  --ring-color: var(--tint-focus);
+  --ring-track-opacity: 0.24;
+  --ring-progress-opacity: 0.95;
+  position: absolute;
+  top: 0;
+  left: 50%;
+  translate: -50% 0;
+  width: var(--compact-width, var(--compact-min-width));
+  max-width: calc(100vw - 16px);
+  height: var(--compact-height, 34px);
+  border-radius: 17px;
+  pointer-events: none;
+  opacity: 0;
+  visibility: hidden;
+  transform: scale(0.985);
+  will-change: opacity, transform;
+  transition:
+    width 160ms var(--island-ease),
+    height 160ms var(--island-ease),
+    opacity 115ms ease-out 55ms,
+    transform 135ms var(--island-ease) 55ms,
+    visibility 0s 170ms;
+}
+
+body[data-align="left"] .pill-timer {
+  left: 0;
+  right: auto;
+  translate: 0 0;
+}
+
+body[data-align="right"] .pill-timer {
+  left: auto;
+  right: 0;
+  translate: 0 0;
+}
+
+.pill-timer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    0 0 12px rgba(48, 209, 88, 0.24),
+    0 0 4px rgba(196, 255, 214, 0.16),
+    inset 0 0 5px rgba(48, 209, 88, 0.14);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 240ms var(--ease);
+}
+
+.island[data-expanded="false"]:not([data-center-magnet]) ~ .pill-timer:not([data-state="idle"]) {
+  opacity: 1;
+  visibility: visible;
+  transform: scale(1);
+  transition:
+    width 160ms var(--island-ease),
+    height 160ms var(--island-ease),
+    opacity 120ms ease-out 55ms,
+    transform 140ms var(--island-ease) 55ms,
+    visibility 0s 0s;
+}
+
+.pill-timer[data-state="idle"] {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    width 160ms var(--island-ease),
+    height 160ms var(--island-ease),
+    opacity 110ms ease-out,
+    transform 120ms var(--island-ease),
+    visibility 0s 110ms;
+}
+
+.island[data-expanded="true"] ~ .pill-timer {
+  opacity: 0;
+  visibility: hidden;
+  transform: scale(0.985);
+  transition:
+    opacity 55ms ease-out,
+    transform 75ms var(--island-ease),
+    visibility 0s 55ms;
+}
+
+.island[data-center-magnet] ~ .pill-timer {
+  opacity: 0;
+  visibility: hidden;
+  transition:
+    opacity 70ms ease-out,
+    visibility 0s 70ms;
+}
+
+.pill-timer-svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.pill-timer-track,
+.pill-timer-progress,
+.pill-timer-break-progress {
+  fill: none;
+  stroke: var(--ring-color);
+}
+
+.pill-timer-track {
+  stroke-width: 1.5;
+  stroke-opacity: var(--ring-track-opacity);
+  transition: stroke 160ms var(--ease), stroke-opacity 160ms var(--ease);
+}
+
+.pill-timer-progress,
+.pill-timer-break-progress {
+  stroke-width: 1.75;
+  stroke-linecap: round;
+  stroke-opacity: var(--ring-progress-opacity);
+  transition:
+    stroke 160ms var(--ease),
+    stroke-opacity 160ms var(--ease),
+    stroke-dashoffset 260ms linear;
+}
+
+.pill-timer-progress {
+  stroke-dasharray: 10000 10010;
+  stroke-dashoffset: 10000;
+}
+
+.pill-timer-mask-arc {
+  fill: none;
+  stroke: #fff;
+  stroke-width: 6;
+  stroke-linecap: butt;
+  stroke-dasharray: 10000 10010;
+  stroke-dashoffset: 10000;
+  transition: stroke-dashoffset 260ms linear;
+}
+
+.pill-timer-break-progress {
+  display: none;
+}
+
+.pill-timer[data-mode="break"]:not([data-state="complete"]) {
+  --ring-color: var(--tint-break);
+  --ring-track-opacity: 0.28;
+}
+
+.pill-timer[data-mode="break"]:not([data-state="complete"]) .pill-timer-track,
+.pill-timer-break-progress {
+  stroke-linecap: round;
+  stroke-dasharray: var(--break-dash, 2.7 5.3);
+  stroke-dashoffset: var(--break-offset, -2.65);
+}
+
+.pill-timer[data-mode="break"]:not([data-state="complete"]) .pill-timer-progress {
+  display: none;
+}
+
+.pill-timer[data-mode="break"]:not([data-state="complete"]) .pill-timer-break-progress {
+  display: block;
+}
+
+.pill-timer[data-state="paused"] {
+  --ring-color: color-mix(in srgb, var(--tint-focus) 58%, #9a9aa0);
+  --ring-track-opacity: 0.13;
+  --ring-progress-opacity: 0.48;
+}
+
+.pill-timer[data-state="paused"][data-mode="break"] {
+  --ring-color: color-mix(in srgb, var(--tint-break) 58%, #9a9aa0);
+  --ring-track-opacity: 0.15;
+}
+
+.island[data-expanded="false"]:not([data-center-magnet]) ~ .pill-timer[data-state="paused"] .pill-timer-progress,
+.island[data-expanded="false"]:not([data-center-magnet]) ~ .pill-timer[data-state="paused"] .pill-timer-break-progress {
+  animation: pill-timer-paused 2.8s ease-in-out infinite;
+}
+
+@keyframes pill-timer-paused {
+  0%, 100% { stroke-opacity: 0.56; }
+  50% { stroke-opacity: 0.26; }
+}
+
+.pill-timer[data-state="complete"] {
+  --ring-color: var(--tint-break);
+  --ring-track-opacity: 0;
+  --ring-progress-opacity: 0.96;
+}
+
+.pill-timer[data-state="complete"]::after {
+  opacity: 1;
+}
+
+.island[data-expanded="false"]:not([data-center-magnet]) ~ .pill-timer[data-state="complete"]::after {
+  animation: pill-timer-complete 3.2s ease-in-out infinite;
+}
+
+@keyframes pill-timer-complete {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+
 .island[data-dragging] { cursor: grabbing; }
 .island[data-dragging] * { cursor: grabbing !important; }
 .island[data-center-magnet],
@@ -569,72 +771,6 @@ body[data-align="center"] .compact {
   width: 16px;
   font-size: 16px;
   letter-spacing: normal;
-}
-
-#compact-focus {
-  padding: 0 7px 0 9px;
-  color: var(--tint-focus);
-}
-
-#compact-focus[data-mode="break"] {
-  color: var(--tint-break);
-}
-
-#compact-focus[data-paused] {
-  opacity: 0.76;
-}
-
-.compact-focus-pause { display: none; }
-#compact-focus[data-paused] .compact-focus-pause { display: block; }
-
-.compact-focus-icon {
-  color: var(--tint-break);
-}
-
-.compact-focus-ring {
-  display: block;
-  flex: 0 0 auto;
-  overflow: visible;
-}
-
-.compact-focus-track,
-.compact-focus-progress,
-.compact-focus-break-progress {
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 2;
-}
-
-.compact-focus-track { stroke-opacity: 0.3; }
-
-.compact-focus-progress {
-  stroke-linecap: round;
-  transition: stroke-dashoffset 260ms linear;
-}
-
-.compact-focus-mask-arc {
-  fill: none;
-  stroke: #fff;
-  stroke-width: 3;
-  stroke-linecap: butt;
-  transition: stroke-dashoffset 260ms linear;
-}
-
-.compact-focus-break-progress {
-  display: none;
-}
-
-.compact-focus-break-progress,
-#compact-focus[data-mode="break"] .compact-focus-track {
-  stroke-dasharray: 6 4;
-}
-
-#compact-focus[data-mode="break"] .compact-focus-progress {
-  display: none;
-}
-
-#compact-focus[data-mode="break"] .compact-focus-break-progress {
-  display: block;
 }
 
 #compact-event {
