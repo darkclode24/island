@@ -106,6 +106,7 @@ function showExpandedView(expanded, restoreCompactFocus = false) {
   const focusedInside = active && (expandedView.contains(active) || monthlyWindow.contains(active));
   island.dataset.expanded = String(expanded);
   compact.inert = expanded;
+  compactBrowser.inert = expanded;
   expandedView.inert = !expanded;
   expandButton.setAttribute('aria-expanded', expanded);
   updateBrowserProgress();
@@ -143,7 +144,7 @@ function tabAtPointer(x) {
     if (x >= orbRect.left - 3.5 && x <= orbRect.right + 3.5) return byId('tab-media');
   }
   const segments = [...expandButton.children].filter((item) => !item.hidden);
-  const segment = segments.find((item) => x <= item.getBoundingClientRect().right + 3.5) ?? segments.at(-1);
+  const segment = segments.find((item) => x < item.getBoundingClientRect().right) ?? segments.at(-1);
   if (segment === compactEvent) showMonth(keyDate(compactEvent.dataset.date));
   return byId(`tab-${segment.dataset.tab}`);
 }
@@ -714,10 +715,11 @@ function renderPlayback(animateIcon = false) {
       : [];
     browserPlayer.dataset.playing = String(playing);
     compactBrowser.dataset.playing = String(playing);
-    waveReset = frames.map((frame, index) => visibleBars[index].animate([
-      frame,
-      { transform: 'scaleY(.20)', opacity: 0.55 },
-    ], { duration: 300, easing: 'cubic-bezier(.15,.72,.24,1)' }));
+    // The orb's bars have different resting styles to form the pause symbol.
+    const rest = visibleBars === miniBars ? {} : { transform: 'scaleY(.20)', opacity: 0.55 };
+    waveReset = frames.map((frame, index) => visibleBars[index].animate([frame, rest], {
+      duration: 300, easing: 'cubic-bezier(.15,.72,.24,1)',
+    }));
   }
 
   browserPlay.disabled = !browserMedia?.canToggle;
@@ -2162,7 +2164,7 @@ function updateTimer(skipBell = false) {
     compactFocus.dataset.mode = timer.mode;
   }
   if (compactFocusIcon.hidden !== !complete) compactFocusIcon.hidden = !complete;
-  if (compactFocusRing.hidden !== complete) compactFocusRing.hidden = complete;
+  compactFocusRing.toggleAttribute('hidden', complete);
   setDialArc(compactFocusProgress, COMPACT_RING_C, frac);
   setDialArc(compactFocusBreakArc, COMPACT_RING_C, frac);
   const compactLabel = paused
@@ -2346,7 +2348,6 @@ const focusTask = byId('focus-task');
 let deletedTask;
 let undoTimeout;
 const compactTasks = byId('compact-tasks');
-const compactTasksIcon = byId('compact-tasks-icon');
 const compactTasksText = byId('compact-tasks-text');
 const todoPanel = byId('panel-todo');
 const todoTabs = [byId('todo-open-tab'), byId('todo-done-tab')];
@@ -2374,21 +2375,9 @@ function updateTodoCount() {
   focusTask.querySelector('span').textContent = activeTask?.text ?? '';
   todoEmpty.textContent = showDoneTasks ? 'No completed tasks' : 'No tasks in progress';
   todoEmpty.hidden = count > 0;
-  if (activeTask) {
-    compactTasks.setAttribute('data-active', '');
-    compactTasksIcon.hidden = true;
-    if (compactTasksText.textContent !== activeTask.text) {
-      compactTasksText.textContent = activeTask.text;
-    }
-    compactTasks.dataset.label = `Active task: ${activeTask.text}`;
-    compactTasks.hidden = false;
-  } else {
-    compactTasks.removeAttribute('data-active');
-    compactTasksIcon.hidden = false;
-    compactTasksText.textContent = open ? String(open) : '';
-    compactTasks.dataset.label = open ? `${open} ${open === 1 ? 'Task' : 'Tasks'}` : '';
-    compactTasks.hidden = open === 0;
-  }
+  compactTasks.hidden = !activeTask;
+  compactTasksText.textContent = activeTask?.text ?? '';
+  compactTasks.dataset.label = activeTask ? `Pinned task: ${activeTask.text}` : '';
   updateCompactDetails();
 }
 
@@ -2672,13 +2661,6 @@ measureCompactWidth();
 // The observed contents size their parent, which has its own pointer-region observer.
 // Commit the new pill size outside the current ResizeObserver delivery.
 new ResizeObserver(() => requestAnimationFrame(measureCompactWidth)).observe(compact);
-new ResizeObserver(([entry]) => {
-  const { width, height } = entry.contentRect;
-  const wide = width > 140 || height > 20;
-  if (compactTasks.hasAttribute('data-wide') !== wide) {
-    requestAnimationFrame(() => compactTasks.toggleAttribute('data-wide', wide));
-  }
-}).observe(compactTasksText);
 
 // Keep the caret in the input's positioning context, including inside scrolled rows.
 (() => {
