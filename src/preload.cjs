@@ -1,9 +1,5 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
-ipcRenderer.on('island:request-snap-frame', (_event, id) => {
-  requestAnimationFrame(() => ipcRenderer.send('island:snap-frame', id));
-});
-
 contextBridge.exposeInMainWorld('islandWindow', {
   fixedBounds: process.platform === 'win32' || process.platform === 'darwin',
   setExpanded: (value, compactWidth) => ipcRenderer.invoke('island:set-expanded', value, compactWidth),
@@ -38,9 +34,6 @@ contextBridge.exposeInMainWorld('islandWindow', {
   scheduleTimer: (endsAt) => ipcRenderer.send('island:timer-schedule', endsAt),
   onTimerFire: (callback) => {
     ipcRenderer.on('island:timer-fire', (_event, info) => callback(info));
-  },
-  onPrepareWave: (callback) => {
-    ipcRenderer.on('island:prepare-wave', () => callback());
   },
   onCompletionWave: (callback) => {
     ipcRenderer.on('island:completion-wave', (_event, info) => callback(info));

@@ -6,7 +6,6 @@
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; base-uri 'none'; form-action 'none'">
   <title>Island Settings</title>
   <link rel="stylesheet" href="../node_modules/lucide-static/font/lucide.css">
-  <link rel="stylesheet" href="shared.css">
   <link rel="stylesheet" href="settings.css">
   <script src="settings.js" defer></script>
 </head>
@@ -22,47 +21,45 @@
       </button>
     </header>
 
-    <section class="group" aria-label="Keyboard shortcut">
+    <section class="group" aria-label="General settings">
       <div class="row row-stack">
-        <div>
-          <div class="label" id="shortcut-label">Show or hide Island</div>
-          <div class="hint" id="shortcut-hint">Click the shortcut to change it</div>
+        <div class="row-head">
+          <div>
+            <div class="label">Hide / show shortcut</div>
+            <div class="hint" id="shortcut-hint">Global key combo to toggle Island</div>
+          </div>
         </div>
         <div class="shortcut-controls">
-          <button class="shortcut-pill" id="shortcut-button" type="button" aria-labelledby="shortcut-label shortcut-button" aria-describedby="shortcut-hint" aria-live="polite">Alt + Shift + I</button>
-          <button class="icon-button" id="shortcut-reset" type="button" aria-label="Reset shortcut to default">
+          <button class="shortcut-pill" id="shortcut-button" type="button" aria-live="polite">Alt + Shift + I</button>
+          <button class="icon-button small" id="shortcut-reset" type="button" aria-label="Reset shortcut to default">
             <i class="icon icon-rotate-ccw" aria-hidden="true"></i>
           </button>
-          <button class="icon-button" id="shortcut-clear" type="button" aria-label="Disable shortcut">
+          <button class="icon-button small" id="shortcut-clear" type="button" aria-label="Disable shortcut">
             <i class="icon icon-x" aria-hidden="true"></i>
           </button>
         </div>
       </div>
-    </section>
 
-    <section class="group" aria-label="Behavior">
       <label class="row row-toggle" for="launch-at-login">
         <div>
-          <div class="label">Open at login</div>
-          <div class="hint" id="login-hint">Start Island when you sign in to Windows</div>
+          <div class="label">Launch at login</div>
+          <div class="hint" id="login-hint">Start Island automatically with Windows</div>
         </div>
         <input class="switch" id="launch-at-login" type="checkbox">
       </label>
 
       <label class="row row-toggle" for="hide-fullscreen">
         <div>
-          <div class="label">Hide in full screen</div>
-          <div class="hint">Hide Island when an app fills the screen</div>
+          <div class="label">Auto-hide in fullscreen</div>
+          <div class="hint">Hide Island while fullscreen apps are active</div>
         </div>
         <input class="switch" id="hide-fullscreen" type="checkbox">
       </label>
-    </section>
 
-    <section class="group" aria-label="Placement">
       <div class="row">
         <div>
           <div class="label">Position</div>
-          <div class="hint" id="position-hint">Choose a preset or drag Island</div>
+          <div class="hint" id="position-hint">Snap to edge or drag Island</div>
         </div>
         <div class="segmented" id="horizontal-position" role="group" aria-label="Horizontal position">
           <button type="button" data-position="left" aria-pressed="false">Left</button>
@@ -74,7 +71,7 @@
       <div class="row">
         <div>
           <div class="label">Top margin</div>
-          <div class="hint">Pixels below the top edge</div>
+          <div class="hint">Distance from the top of the screen</div>
         </div>
         <div class="segmented" id="top-offset" role="group" aria-label="Top margin">
           <button type="button" data-offset="0" aria-pressed="false">0</button>
@@ -88,8 +85,8 @@
     <footer class="footer">
       <span class="status" id="visibility-status">Island is visible</span>
       <div class="footer-actions">
-        <button class="action-button" id="test-pulse" type="button">Test pulse</button>
-        <button class="action-button" id="toggle-island" type="button">Hide now</button>
+        <button class="pill-button" id="test-pulse" type="button">Test pulse</button>
+        <button class="pill-button" id="toggle-island" type="button">Hide now</button>
       </div>
     </footer>
   </main>

@@ -7,12 +7,11 @@
   "main": "src/main.cjs",
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/main.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/glass.mjs && node --check src/settings-preload.cjs && node --check src/settings.js",
+    "check": "node --check src/main.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/settings-preload.cjs && node --check src/settings.js",
     "build": "electron-builder --win nsis",
     "build:portable": "electron-builder --win portable"
   },
   "dependencies": {
-    "@liquidglassjs/core": "0.6.3",
     "geist": "1.10.0",
     "lucide-static": "1.89.0"
   },
@@ -29,9 +28,6 @@
     "files": [
       "src/**",
       "package.json",
-      "!node_modules/@liquidglassjs/core/**",
-      "node_modules/@liquidglassjs/core/src/css/glass.css",
-      "node_modules/@liquidglassjs/core/LICENSE",
       "!node_modules/geist/**",
       "node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
       "node_modules/geist/LICENSE.txt",

@@ -57,8 +57,7 @@ let insideZone = false;
 let pointerActionActive = false;
 let pointerActionEndedAt = 0;
 let dragState = null;
-let snapFrame;
-let snapFrameId = 0;
+let snapAnimationTimer;
 let lastLayoutSig = '';
 let pomodoroWakeTimer;
 let pomodoroWarmTimer;
@@ -465,16 +464,9 @@ function islandBounds() {
   return computeIslandGeometry().bounds;
 }
 
-// Use the visible window's frame clock for native movement too. A reply
-// from a canceled drag must never advance a later snap.
-function requestSnapFrame(callback) {
-  if (!island || island.isDestroyed() || island.webContents.isDestroyed()) return;
-  snapFrame = callback;
-  island.webContents.send('island:request-snap-frame', ++snapFrameId);
-}
-
 function cancelSnapAnimation() {
-  snapFrame = undefined;
+  clearTimeout(snapAnimationTimer);
+  snapAnimationTimer = undefined;
 }
 
 function positionIsland(forceLayout = false) {
@@ -499,11 +491,15 @@ function applyCustomCenter(centerX, minCenter, maxCenter) {
   settings.customX = Math.max(0, Math.min(1, (centerX - minCenter) / span));
   const { bounds, layout } = computeIslandGeometry();
   island.setBounds(bounds);
-  if (fixedBounds) pointerOrigin = island.getContentBounds();
+  if (fixedBounds) {
+    pointerOrigin = island.getContentBounds();
+    pointerInterval = pointerPollInterval();
+  }
   sendLayout(layout);
 }
 
 function tickDragMagnet() {
+  snapAnimationTimer = undefined;
   if (!dragState || !island || island.isDestroyed()) return;
   const mid = dragState.areaX + Math.round(dragState.areaWidth / 2);
   const rawCenter = dragState.lastRawCenter;
@@ -524,7 +520,7 @@ function tickDragMagnet() {
   let nextCenter = targetCenter;
   if (dragState.magnetGlide) {
     const { from, startedAt, duration, mode } = dragState.magnetGlide;
-    const t = Math.min(1, (performance.now() - startedAt) / duration);
+    const t = Math.min(1, (Date.now() - startedAt) / duration);
     let eased;
     if (mode === 'engage') {
       const c1 = 1.25;
@@ -538,11 +534,11 @@ function tickDragMagnet() {
     if (t >= 1) {
       dragState.magnetGlide = null;
     } else {
-      requestSnapFrame(tickDragMagnet);
+      const stepMs = Math.max(4, Math.min(16, pointerInterval || 16));
+      snapAnimationTimer = setTimeout(tickDragMagnet, stepMs);
     }
   }
 
-  if (nextCenter === dragState.currentCenter) return;
   dragState.currentCenter = nextCenter;
   applyCustomCenter(nextCenter, dragState.minCenter, dragState.maxCenter);
 }
@@ -551,16 +547,19 @@ function settleToCenterQuietly(fromCenter, targetCenter) {
   cancelSnapAnimation();
   if (!island || island.isDestroyed()) return;
   const duration = 120;
-  const startedAt = performance.now();
+  const stepMs = Math.max(4, Math.min(16, pointerInterval || 16));
+  const startedAt = Date.now();
 
   const tick = () => {
+    snapAnimationTimer = undefined;
     if (!island || island.isDestroyed() || dragState || isHidden()) return;
-    const t = Math.min(1, (performance.now() - startedAt) / duration);
+    const t = Math.min(1, (Date.now() - startedAt) / duration);
     const eased = 1 - ((1 - t) ** 3);
     const currentCenter = Math.round(fromCenter + (targetCenter - fromCenter) * eased);
 
     if (t >= 1 || currentCenter === targetCenter) {
       positionIsland(true);
+      if (fixedBounds) schedulePointerPoll(pointerInterval || 16);
       return;
     }
 
@@ -579,10 +578,10 @@ function settleToCenterQuietly(fromCenter, targetCenter) {
     island.setBounds({ ...size, x: winX, y: areaY });
     if (fixedBounds) pointerOrigin = island.getContentBounds();
     sendLayout({ align: 'center', companion, offsetX, topOffset: settings.topOffset });
-    requestSnapFrame(tick);
+    snapAnimationTimer = setTimeout(tick, stepMs);
   };
 
-  requestSnapFrame(tick);
+  snapAnimationTimer = setTimeout(tick, stepMs);
 }
 
 function finishHide() {
@@ -615,8 +614,8 @@ function pointerPollInterval() {
   const display = island && !island.isDestroyed()
     ? screen.getDisplayMatching(island.getBounds())
     : screen.getPrimaryDisplay();
-  const hz = display.displayFrequency > 0 ? display.displayFrequency : 60;
-  return Math.max(1, Math.floor(1000 / hz));
+  const hz = display.displayFrequency || 60;
+  return Math.max(4, Math.floor(1000 / Math.max(60, hz)));
 }
 
 function ensureIslandVisible() {
@@ -728,7 +727,7 @@ function updatePointerZone() {
   pointerTimer = undefined;
   if (isHidden() || quitting || !island || island.isDestroyed()) return;
   if (dragState) {
-    // Pointer capture drives dragging. Resume hit testing on release.
+    schedulePointerPoll(pointerInterval || 16);
     return;
   }
   if (!island.isVisible() || island.isMinimized() || !pointerOrigin || !pointerRegion) {
@@ -775,8 +774,7 @@ function updatePointerZone() {
       && x >= -hoverGrace - 60 && x <= windowSizes.expanded.width + hoverGrace + 60);
   // Track a moving pointer at the display rate without querying the display on every tick.
   const idle = now - cursorMovedAt > 500;
-  // A fast approach can cross the entire hover zone between distant polls.
-  schedulePointerPoll(nearIsland ? (idle ? 16 : pointerInterval) : (idle ? 40 : 16));
+  schedulePointerPoll(nearIsland ? (idle ? 32 : pointerInterval) : (idle ? 90 : 50));
 }
 
 function createIsland() {
@@ -815,8 +813,6 @@ function createIsland() {
   island.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   island.webContents.on('will-navigate', (event) => event.preventDefault());
   island.webContents.on('render-process-gone', () => {
-    cancelSnapAnimation();
-    dragState = null;
     if (!quitting && island && !island.isDestroyed()) {
       island.loadFile(path.join(__dirname, 'index.html'));
     }
@@ -826,16 +822,11 @@ function createIsland() {
     pointerOrigin = island.getContentBounds();
     pointerInterval = pointerPollInterval();
   }
-  // Both ready-to-show and did-finish-load can fire while isLoadingMainFrame()
-  // still blocks layout and visibility messages. Sync again once loading stops.
-  island.webContents.on('did-stop-loading', () => {
+  island.webContents.on('did-finish-load', () => {
     lastLayoutSig = '';
     sendLayout(computeIslandGeometry().layout, true);
     island?.webContents.send('island:browser-media', browserMedia);
-    if (island?.isVisible() && !isHidden()) {
-      sendVisibility(true);
-      if (fixedBounds) schedulePointerPoll(pointerInterval);
-    }
+    if (island?.isVisible() && !isHidden()) sendVisibility(true);
   });
   island.once('ready-to-show', () => {
     if (!island || island.isDestroyed()) return;
@@ -916,7 +907,7 @@ function openSettingsWindow() {
     return;
   }
   settingsWindow = new BrowserWindow({
-    width: 372,
+    width: 356,
     height: 458,
     title: 'Island Settings',
     icon: iconPath,
@@ -943,7 +934,6 @@ function openSettingsWindow() {
     if (!settingsWindow || settingsWindow.isDestroyed()) return;
     settingsWindow.show();
     settingsWindow.focus();
-    if (island && !island.isDestroyed()) island.webContents.send('island:prepare-wave');
   });
   settingsWindow.on('closed', () => {
     settingsWindow = undefined;
@@ -1002,15 +992,6 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.commandLine.appendSwitch('autoplay-policy', 'no-user-gesture-required');
-  // Windows can compile GPU shaders on the first transparent render pass
-  // even with CPU rasterization. Composite the small windows in software too.
-  // Leave vsync and WebGL enabled for display pacing and the timer wave.
-  if (onWindows && !app.commandLine.hasSwitch('enable-gpu-rasterization')) {
-    app.commandLine.appendSwitch('disable-gpu-rasterization');
-    if (!app.commandLine.hasSwitch('enable-gpu-compositing')) {
-      app.commandLine.appendSwitch('disable-gpu-compositing');
-    }
-  }
   app.on('second-instance', () => {
     setUserHidden(false);
     ensureIslandVisible();
@@ -1191,13 +1172,6 @@ if (!app.requestSingleInstanceLock()) {
     alarmFallbackTimer = undefined;
   });
 
-  ipcMain.on('island:snap-frame', (event, id) => {
-    if (!isIslandFrame(event) || id !== snapFrameId || !snapFrame) return;
-    const tick = snapFrame;
-    snapFrame = undefined;
-    tick();
-  });
-
   ipcMain.on('island:drag-start', (event) => {
     if (!isIslandFrame(event) || !island || island.isDestroyed()) return;
     cancelSnapAnimation();
@@ -1235,7 +1209,7 @@ if (!app.requestSingleInstanceLock()) {
       dragState.inCenterZone = true;
       dragState.magnetGlide = {
         from: dragState.currentCenter,
-        startedAt: performance.now(),
+        startedAt: Date.now(),
         duration: 160,
         mode: 'engage',
       };
@@ -1246,7 +1220,7 @@ if (!app.requestSingleInstanceLock()) {
       dragState.inCenterZone = false;
       dragState.magnetGlide = {
         from: dragState.currentCenter,
-        startedAt: performance.now(),
+        startedAt: Date.now(),
         duration: 200,
         mode: 'release',
       };
@@ -1256,7 +1230,8 @@ if (!app.requestSingleInstanceLock()) {
       }
     }
 
-    if (!snapFrame) tickDragMagnet();
+    cancelSnapAnimation();
+    tickDragMagnet();
   });
 
   ipcMain.on('island:drag-end', (event) => {
@@ -1285,8 +1260,8 @@ if (!app.requestSingleInstanceLock()) {
       settleToCenterQuietly(fromCenter, mid);
     } else {
       positionIsland(true);
+      if (fixedBounds) schedulePointerPoll(pointerInterval || 16);
     }
-    if (fixedBounds) schedulePointerPoll(pointerInterval);
   });
 
   app.whenReady().then(() => {
