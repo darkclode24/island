@@ -3150,8 +3150,8 @@ namespace IslandHelper
                         if (usable.Count > 1)
                         {
                             orderedSources = usable
-                                .OrderByDescending(delegate(Candidate c) { return string.Equals(c.Id, selected.Id, StringComparison.Ordinal) ? 1 : 0; })
-                                .ThenByDescending(delegate(Candidate c) { return c.Score; })
+                                .OrderBy(delegate(Candidate c) { return c.Name ?? string.Empty; }, StringComparer.OrdinalIgnoreCase)
+                                .ThenBy(delegate(Candidate c) { return c.Id ?? string.Empty; }, StringComparer.OrdinalIgnoreCase)
                                 .ToList();
                         }
 

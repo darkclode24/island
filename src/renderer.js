@@ -687,6 +687,7 @@ const browserNext = byId('browser-next');
 const compactBrowser = byId('compact-browser');
 const miniWaveEl = compactBrowser.querySelector('.mini-wave');
 const compactBrowserTitleWrap = byId('compact-browser-title-wrap');
+const compactBrowserArtwork = byId('compact-browser-artwork');
 const compactBrowserTitle = byId('compact-browser-title');
 const waveBars = [...browserPlayer.querySelectorAll('.media-wave span')];
 const miniBars = [...compactBrowser.querySelectorAll('.mini-wave span')];
@@ -1142,6 +1143,12 @@ mediaSourceSwitch.addEventListener('click', (event) => {
   if (event.detail > 0) mediaSourceSwitch.blur();
 });
 browserArtwork.addEventListener('error', () => { browserArtwork.dataset.visible = 'false'; });
+compactBrowserArtwork.addEventListener('error', () => {
+  if (compactBrowserArtwork.hidden) return;
+  compactBrowserArtwork.hidden = true;
+  compactBrowserArtwork.removeAttribute('src');
+  measureCompactWidth();
+});
 
 window.islandWindow.onBrowserMedia((session) => {
   const sessionChanged = browserMedia?.sessionKey !== session?.sessionKey;
@@ -1219,12 +1226,25 @@ window.islandWindow.onBrowserMedia((session) => {
 
   if (artworkChanged) {
     browserArtwork.dataset.visible = String(Boolean(artwork));
-    if (artwork) browserArtwork.src = artwork;
-    else browserArtwork.removeAttribute('src');
+    if (artwork) {
+      browserArtwork.src = artwork;
+      compactBrowserArtwork.src = artwork;
+      compactBrowserArtwork.hidden = false;
+    } else {
+      browserArtwork.removeAttribute('src');
+      if (hasSession) {
+        compactBrowserArtwork.hidden = true;
+        compactBrowserArtwork.removeAttribute('src');
+      }
+    }
   }
   syncMediaTimeline(sessionChanged);
   updateBrowserProgress();
   updateCompactDetails();
+  if (artworkChanged && !artwork && !hasSession) {
+    compactBrowserArtwork.hidden = true;
+    compactBrowserArtwork.removeAttribute('src');
+  }
 });
 
 function readSaved(key) {
@@ -3000,6 +3020,8 @@ function updateTimer(skipBell = false) {
   pillTimerState = nextState;
   if (pillTimer.dataset.state !== nextState) pillTimer.dataset.state = nextState;
   if (pillTimer.dataset.mode !== timer.mode) pillTimer.dataset.mode = timer.mode;
+  if (focusPanel.dataset.state !== nextState) focusPanel.dataset.state = nextState;
+  if (focusPanel.dataset.mode !== timer.mode) focusPanel.dataset.mode = timer.mode;
 
   if (nextState !== 'idle') {
     clearTimeout(pillRingIdleResetTimeout);

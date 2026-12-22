@@ -738,7 +738,7 @@ while ($null -ne ($request = [Console]::ReadLine())) {
 
         $sourcesList = $null
         if ($usable.Count -gt 1) {
-            $orderedSources = $usable | Sort-Object @{Expression={$_.Id -ceq $selected.Id}; Descending=$true}, Score -Descending
+            $orderedSources = $usable | Sort-Object @{Expression={$_.Name}; Ascending=$true}, @{Expression={$_.Id}; Ascending=$true}
             $sourcesList = @($orderedSources | ForEach-Object {
                 [ordered]@{
                     id = $_.Id

@@ -1,8 +1,8 @@
-![Island for Windows. A compact clock, timer, and pinned task above a coastal sunset.](docs/island.jpg)
+![Island for Windows. A compact clock, media thumbnail and title, Pomodoro progress ring, and detached media orb above a coastal sunset.](docs/island.jpg)
 
 <p align="center">
   <strong>A little space at the top of your Windows desktop.</strong><br>
-  Hover over the clock to check your calendar, control music, start a Pomodoro, or pin a task.
+  Hover over the clock to check your calendar, control media, start a Pomodoro, or pin a task.
 </p>
 
 <p align="center">
@@ -11,17 +11,22 @@
   <a href="#development">Development</a>
 </p>
 
-![Island's calendar, browser media controls, Pomodoro timer, and task list.](docs/screenshots.jpg)
+![Island's calendar, media controls, Pomodoro timer, and task list.](docs/screenshots.jpg)
 
 ## Getting started
 
 Choose **Setup** for everyday use or **Portable** to try Island without installing it. Both builds are for 64-bit Windows and are unsigned.
 
-Move your pointer away to collapse Island. Pin a task to keep its title next to the clock, even while the timer runs. To schedule a reminder, select a date and type a time followed by a space, like `14:30 Pick up film`.
+Move your pointer away to collapse Island, or drag the collapsed pill horizontally along the top edge. Island hides automatically while a fullscreen app is active.
 
-Press **Alt + Shift + I** to hide or show Island. Right-click the tray icon and choose **Settings** to change the shortcut, adjust the top margin, switch between 12-hour and 24-hour time, or launch Island at login.
+- **Calendar.** Click the month heading to pick a month or year, and right-click it to return to today. A monthly events panel opens beside the calendar with a collapsible Archived section for past entries. Select a date and type a time followed by a space, like `14:30 Pick up film`, to schedule a reminder.
+- **Media.** When media plays, a detached orb with a live waveform appears beside the collapsed pill, and the track thumbnail appears beside the title when no task or event is shown. Open the Media tab for artwork, a seekable timeline, playback controls, and a source switcher when multiple media apps are active.
+- **Pomodoro.** Switch between Focus and Break, click the countdown to edit its duration, and click the session dots to adjust the target count with the inline stepper. The expanded progress bar and collapsed perimeter ring both use amber for Focus and green for Break.
+- **Tasks.** Switch between In progress and Done, pin a task to keep its title beside the clock, double-click a task to edit it, or click Undo after deleting.
 
-Island saves tasks, events, timer progress, and settings in your Windows profile. Media controls depend on what your browser shares with Windows.
+Press **Alt + Shift + I** to hide or show Island. Right-click the tray icon and choose **Settings** to change the shortcut, toggle **Launch at login** or **Auto-hide in fullscreen**, set the horizontal position and top margin, switch between **12-hour** and **24-hour** time, or run **Test pulse**.
+
+Island saves tasks, events, timer progress, and settings in your Windows profile. Media controls depend on what your browser or media app shares with Windows.
 
 ## Development
 
