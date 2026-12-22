@@ -1,19 +1,20 @@
 {
   "name": "island-desktop",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "description": "A compact desktop island for calendar events, media, Pomodoro, and to-dos.",
   "author": "Island",
   "main": "src/main.cjs",
   "scripts": {
+    "prestart": "npm run build:helper",
     "start": "electron .",
-    "check": "node --check src/main.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/settings-preload.cjs && node --check src/settings.js",
-    "build": "electron-builder --win nsis",
-    "build:portable": "electron-builder --win portable"
+    "build:helper": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-helper.ps1",
+    "check": "node --check src/main.cjs && node --check src/island-helper.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/settings-preload.cjs && node --check src/settings.js",
+    "build": "npm run build:helper && electron-builder --win nsis",
+    "build:portable": "npm run build:helper && electron-builder --win portable"
   },
   "dependencies": {
-    "geist": "1.10.0",
-    "lucide-static": "1.89.0"
+    "geist": "1.10.0"
   },
   "devDependencies": {
     "electron": "45.7.0",
@@ -23,18 +24,17 @@
     "appId": "app.island.desktop",
     "productName": "Island",
     "asarUnpack": [
-      "src/*.ps1"
+      "src/island-helper.exe"
     ],
     "files": [
       "src/**",
+      "!src/*.ps1",
+      "!native/**",
+      "!scripts/**",
       "package.json",
       "!node_modules/geist/**",
       "node_modules/geist/dist/fonts/geist-sans/Geist-Variable.woff2",
-      "node_modules/geist/LICENSE.txt",
-      "!node_modules/lucide-static/**",
-      "node_modules/lucide-static/font/lucide.css",
-      "node_modules/lucide-static/font/lucide.woff2",
-      "node_modules/lucide-static/LICENSE"
+      "node_modules/geist/LICENSE.txt"
     ],
     "win": {
       "target": "nsis",

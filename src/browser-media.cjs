@@ -1,110 +1,27 @@
-const { spawn } = require('node:child_process');
-const fs = require('node:fs');
-const path = require('node:path');
-const { createInterface } = require('node:readline');
-
-function resolveScriptPath(filename) {
-  const unpackedDir = __dirname.replace(/app\.asar([\\/]|$)/i, 'app.asar.unpacked$1');
-  const candidate = path.join(unpackedDir, filename);
-  if (fs.existsSync(candidate)) return candidate;
-  return path.join(__dirname, filename);
-}
+const { subscribe } = require('./island-helper.cjs');
 
 function watchBrowserMedia(onUpdate) {
   if (process.platform !== 'win32') return null;
 
-  let helper;
-  let retry;
-  let retryDelay = 2000;
   let visible = true;
+  let paused = false;
   let mediaPanelOpen = false;
+  const isActive = () => visible && !paused;
 
-  function start() {
-    if (!visible || helper) return;
-    clearTimeout(retry);
-    helper = startMediaHelper(onUpdate, {
-      initialVisible: visible,
-      initialMediaPanelOpen: mediaPanelOpen,
-      onReady() {
-        retryDelay = 2000;
-      },
-      onFailure() {
-        helper = undefined;
-        if (visible) {
-          const wait = retryDelay;
-          retryDelay = Math.min(10000, Math.round(retryDelay * 2));
-          retry = setTimeout(start, wait);
-        }
-      },
-    });
-  }
-  start();
-
-  return {
-    setVisible(value) {
-      visible = Boolean(value);
-      if (visible) start();
-      else clearTimeout(retry);
-      helper?.setVisible(visible);
-    },
-    setMediaPanelOpen(value) {
-      mediaPanelOpen = Boolean(value);
-      helper?.setMediaPanelOpen(mediaPanelOpen);
-    },
-    playback: (action) => helper?.playback(action),
-    seek: (seconds) => helper?.seek(seconds),
-    skip: (direction) => helper?.skip(direction),
-    selectSource: (sourceId) => helper?.selectSource(sourceId),
-    stop() {
-      clearTimeout(retry);
-      helper?.stop();
-    },
-  };
-}
-
-function startMediaHelper(onUpdate, { initialVisible = true, initialMediaPanelOpen = false, onReady, onFailure }) {
-  const shell = path.join(process.env.SystemRoot || 'C:\\Windows',
-    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const scriptPath = resolveScriptPath('windows-media.ps1');
-  const child = spawn(shell, [
-    '-NoProfile',
-    '-NonInteractive',
-    '-ExecutionPolicy',
-    'Bypass',
-    '-File',
-    scriptPath,
-  ], {
-    windowsHide: true,
-    stdio: ['pipe', 'pipe', 'ignore'],
-  });
-  const output = createInterface({ input: child.stdout });
   let ready = false;
   let sessionKey;
   let playing = false;
-  let visible = Boolean(initialVisible);
-  let mediaPanelOpen = Boolean(initialMediaPanelOpen);
   let poll;
   let timeout;
+  let retry;
+  let retryDelay = 2000;
+  let inFlight = false;
+  let pendingRefresh = false;
+  let lastStateAt = 0;
+  let invalidateTimer;
   let boostTicks = 0;
   const pendingActions = new Map();
   let stopped = false;
-
-  function stop() {
-    if (stopped) return;
-    stopped = true;
-    clearTimeout(poll);
-    clearTimeout(timeout);
-    output.close();
-    try { child.stdin?.end(); } catch {}
-    try { child.kill(); } catch {}
-    if (sessionKey) onUpdate(null);
-  }
-
-  function fail() {
-    if (stopped) return;
-    stop();
-    onFailure?.();
-  }
 
   function statusCommand() {
     return mediaPanelOpen ? 'status-active' : 'status';
@@ -120,25 +37,71 @@ function startMediaHelper(onUpdate, { initialVisible = true, initialMediaPanelOp
     return 1500;
   }
 
-  function request(command) {
-    if (stopped || !ready || !child.stdin.writable) return;
+  function clearTimers() {
     clearTimeout(poll);
-    timeout = setTimeout(fail, 8000);
-    try {
-      child.stdin.write(`${command}\n`);
-    } catch {
-      fail();
+    poll = undefined;
+    clearTimeout(timeout);
+    timeout = undefined;
+    clearTimeout(invalidateTimer);
+    invalidateTimer = undefined;
+    pendingRefresh = false;
+  }
+
+  function scheduleMediaRetry() {
+    if (stopped || !isActive() || retry) return;
+    const wait = retryDelay;
+    retryDelay = Math.min(10000, Math.round(retryDelay * 2));
+    retry = setTimeout(() => {
+      retry = undefined;
+      if (stopped || !isActive()) return;
+      if (!sub?.isRunning()) {
+        sub?.ensureStarted();
+        return;
+      }
+      if (!ready) {
+        sub.send('start');
+      }
+    }, wait);
+  }
+
+  function handlePollTimeout() {
+    if (stopped) return;
+    inFlight = false;
+    clearTimers();
+    if (ready && isActive()) {
+      poll = setTimeout(refresh, retryDelay);
+      retryDelay = Math.min(10000, Math.round(retryDelay * 2));
+    } else if (isActive()) {
+      scheduleMediaRetry();
+    }
+  }
+
+  function request(command) {
+    if (stopped || !ready || !sub?.isRunning() || inFlight) return;
+    clearTimeout(poll);
+    poll = undefined;
+    clearTimeout(invalidateTimer);
+    invalidateTimer = undefined;
+    pendingRefresh = false;
+    inFlight = true;
+    clearTimeout(timeout);
+    timeout = setTimeout(handlePollTimeout, 8000);
+    if (!sub.send(command)) {
+      inFlight = false;
+      clearTimeout(timeout);
+      timeout = undefined;
+      scheduleMediaRetry();
     }
   }
 
   function refresh() {
-    if (visible && ready && !timeout) request(statusCommand());
+    if (isActive() && ready && !inFlight && !timeout) request(statusCommand());
   }
 
   function queueAction(kind, command, requireSession = true) {
-    if (stopped) return;
+    if (stopped || paused) return;
     boostTicks = 4;
-    if (ready && !timeout) {
+    if (ready && !inFlight && !timeout) {
       request(command);
       return;
     }
@@ -146,17 +109,27 @@ function startMediaHelper(onUpdate, { initialVisible = true, initialMediaPanelOp
     pendingActions.set(kind, { command, sessionKey: requireSession ? sessionKey : null });
   }
 
-  // Allow generous time for cold WinRT + Core Audio initialization on first start.
-  timeout = setTimeout(fail, 25000);
-
-  output.on('line', (line) => {
-    if (stopped) return;
-    if (!ready) {
-      if (line === 'ready') {
+  const sub = subscribe('media', {
+    onReady() {
+      if (stopped) return;
+      // Helper started (or was already running before this subscription attached).
+      ready = false;
+      inFlight = false;
+      clearTimers();
+      if (isActive()) {
+        timeout = setTimeout(handlePollTimeout, 25000);
+        sub.send('start');
+      }
+    },
+    onMessage(msg) {
+      if (stopped) return;
+      if (msg.type === 'ready') {
         ready = true;
+        retryDelay = 2000;
+        clearTimeout(retry);
+        retry = undefined;
         clearTimeout(timeout);
         timeout = undefined;
-        onReady?.();
         if (pendingActions.size > 0) {
           const [kind, action] = pendingActions.entries().next().value;
           pendingActions.delete(kind);
@@ -164,38 +137,86 @@ function startMediaHelper(onUpdate, { initialVisible = true, initialMediaPanelOp
           return;
         }
         refresh();
+        return;
       }
-      return;
-    }
 
-    clearTimeout(timeout);
-    timeout = undefined;
-    if (line && (line !== 'null' || sessionKey)) {
-      try {
-        const session = JSON.parse(line);
+      if (msg.type === 'error') {
+        ready = false;
+        inFlight = false;
+        clearTimers();
+        if (isActive()) scheduleMediaRetry();
+        return;
+      }
+
+      if (msg.type === 'invalidate') {
+        if (!isActive() || !ready) return;
+        if (inFlight) {
+          pendingRefresh = true;
+          return;
+        }
+        const wait = Math.max(0, 40 - (Date.now() - lastStateAt));
+        clearTimeout(poll);
+        poll = undefined;
+        if (wait === 0) {
+          clearTimeout(invalidateTimer);
+          invalidateTimer = undefined;
+          refresh();
+        } else if (!invalidateTimer) {
+          invalidateTimer = setTimeout(() => {
+            invalidateTimer = undefined;
+            refresh();
+          }, wait);
+        }
+        return;
+      }
+
+      if (msg.type !== 'state' || !inFlight) return;
+      inFlight = false;
+      lastStateAt = Date.now();
+      clearTimeout(timeout);
+      timeout = undefined;
+      retryDelay = 2000;
+
+      if (!msg.unchanged && (msg.data !== null || sessionKey)) {
+        const session = msg.data;
         const prevKey = sessionKey;
         sessionKey = session?.sessionKey;
         playing = Boolean(session?.playing);
         if (prevKey !== sessionKey) boostTicks = Math.max(boostTicks, 3);
         onUpdate(session);
-      } catch {
-        // Leave the last valid update on screen if the helper emits an incomplete line.
       }
-    }
-    for (const [kind, action] of pendingActions) {
-      pendingActions.delete(kind);
-      if (!action.sessionKey || (sessionKey && action.sessionKey === sessionKey)) {
-        request(action.command);
-        return;
+
+      for (const [kind, action] of pendingActions) {
+        pendingActions.delete(kind);
+        if (!action.sessionKey || (sessionKey && action.sessionKey === sessionKey)) {
+          request(action.command);
+          return;
+        }
       }
-    }
-    // Status is response-driven. User commands always bypass the idle delay.
-    if (visible) poll = setTimeout(refresh, nextPollDelay());
+
+      clearTimeout(poll);
+      poll = undefined;
+      if (isActive()) {
+        if (pendingRefresh) {
+          pendingRefresh = false;
+          poll = setTimeout(refresh, 30);
+        } else {
+          poll = setTimeout(refresh, nextPollDelay());
+        }
+      }
+    },
+    onDisconnect() {
+      ready = false;
+      inFlight = false;
+      sessionKey = undefined;
+      pendingActions.clear();
+      clearTimers();
+      clearTimeout(retry);
+      retry = undefined;
+    },
   });
 
-  child.once('error', fail);
-  child.once('close', fail);
-  child.stdin.on('error', fail);
+  if (!sub) return null;
 
   return {
     setVisible(value) {
@@ -203,19 +224,60 @@ function startMediaHelper(onUpdate, { initialVisible = true, initialMediaPanelOp
       if (visible === next || stopped) return;
       visible = next;
       clearTimeout(poll);
-      if (visible) {
+      poll = undefined;
+      clearTimeout(invalidateTimer);
+      invalidateTimer = undefined;
+      pendingRefresh = false;
+      if (isActive()) {
         boostTicks = 2;
-        refresh();
+        if (!ready && sub.isReady()) {
+          clearTimeout(timeout);
+          timeout = setTimeout(handlePollTimeout, 25000);
+          sub.send('start');
+        } else refresh();
       } else {
+        clearTimeout(retry);
+        retry = undefined;
         pendingActions.clear();
+      }
+    },
+    setPaused(value) {
+      const next = Boolean(value);
+      if (paused === next || stopped) return;
+      paused = next;
+      clearTimeout(poll);
+      poll = undefined;
+      clearTimeout(invalidateTimer);
+      invalidateTimer = undefined;
+      pendingRefresh = false;
+      if (paused) {
+        clearTimeout(retry);
+        retry = undefined;
+        pendingActions.clear();
+        if (ready && timeout) {
+          clearTimeout(timeout);
+          timeout = undefined;
+        }
+      } else if (isActive()) {
+        boostTicks = 2;
+        if (!ready && sub.isReady()) {
+          timeout = setTimeout(handlePollTimeout, 25000);
+          sub.send('start');
+        } else if (inFlight) {
+          clearTimeout(timeout);
+          timeout = setTimeout(handlePollTimeout, 8000);
+        } else {
+          refresh();
+        }
       }
     },
     setMediaPanelOpen(value) {
       const next = Boolean(value);
       if (mediaPanelOpen === next || stopped) return;
       mediaPanelOpen = next;
-      if (visible && ready && !timeout && next) {
+      if (isActive() && ready && !inFlight && !timeout && next) {
         clearTimeout(poll);
+        poll = undefined;
         refresh();
       }
     },
@@ -223,17 +285,31 @@ function startMediaHelper(onUpdate, { initialVisible = true, initialMediaPanelOp
       queueAction('playback', action, true);
     },
     seek(seconds) {
-      queueAction('seek', `seek ${Math.round(seconds * 1000)}`, true);
+      if (!Number.isFinite(seconds)) return;
+      queueAction('seek', `seek ${Math.round(Math.max(0, seconds) * 1000)}`, true);
     },
     skip(direction) {
       queueAction('skip', direction, true);
     },
     selectSource(sourceId) {
-      if (typeof sourceId === 'string' && sourceId.trim()) {
-        queueAction('select', `select ${sourceId.trim()}`, false);
+      if (typeof sourceId !== 'string' || /[\x00-\x1f\x7f]/.test(sourceId)) return;
+      const trimmed = sourceId.trim();
+      if (trimmed) {
+        queueAction('select', `select ${trimmed}`, false);
       }
     },
-    stop,
+    stop() {
+      if (stopped) return;
+      stopped = true;
+      ready = false;
+      inFlight = false;
+      clearTimers();
+      clearTimeout(retry);
+      retry = undefined;
+      pendingActions.clear();
+      sub.unsubscribe();
+      if (sessionKey) onUpdate(null);
+    },
   };
 }
 

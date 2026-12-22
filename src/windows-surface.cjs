@@ -1,14 +1,4 @@
-const { spawn } = require('node:child_process');
-const fs = require('node:fs');
-const path = require('node:path');
-const { createInterface } = require('node:readline');
-
-function resolveScriptPath(filename) {
-  const unpackedDir = __dirname.replace(/app\.asar([\\/]|$)/i, 'app.asar.unpacked$1');
-  const candidate = path.join(unpackedDir, filename);
-  if (fs.existsSync(candidate)) return candidate;
-  return path.join(__dirname, filename);
-}
+const { subscribe } = require('./island-helper.cjs');
 
 function readNativeHwnd(window) {
   const handle = window.getNativeWindowHandle();
@@ -21,102 +11,114 @@ function watchWindowsSurface(window, {
   onPointerBusyChange,
   onRestored,
   initialUserHidden = false,
+  initialPaused = false,
+  initialHideInFullscreen = true,
 } = {}) {
   if (process.platform !== 'win32') return null;
 
-  const shell = path.join(process.env.SystemRoot || 'C:\\Windows',
-    'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  const scriptPath = resolveScriptPath('windows-surface.ps1');
   const hwnd = readNativeHwnd(window);
-  let child;
-  let output;
-  let restartTimer;
   let stopped = false;
   let ready = false;
   let userHidden = Boolean(initialUserHidden);
+  let paused = Boolean(initialPaused);
+  let hideInFullscreen = Boolean(initialHideInFullscreen);
+  let retryTimer;
+  let retryAttempts = 0;
 
-  function sendCommand(line) {
-    if (child && !child.killed && child.stdin?.writable) {
-      try { child.stdin.write(`${line}\n`); } catch {}
-    }
+  function sendInit() {
+    if (stopped || window.isDestroyed() || !sub) return;
+    sub.send(`init ${hwnd} ${process.pid} ${userHidden ? 1 : 0} ${hideInFullscreen ? 1 : 0} ${paused ? 1 : 0}`);
   }
 
-  function cleanupChild() {
-    output?.close();
-    output = undefined;
-    if (child && !child.killed) {
-      try { child.stdin?.end(); } catch {}
-      try { child.kill(); } catch {}
-    }
-    child = undefined;
+  function scheduleReinit() {
+    if (stopped || window.isDestroyed() || retryTimer || retryAttempts >= 5) return;
+    const delay = Math.min(30000, 2000 * (2 ** retryAttempts));
+    retryAttempts += 1;
+    retryTimer = setTimeout(() => {
+      retryTimer = undefined;
+      if (!stopped && !window.isDestroyed() && sub?.isReady()) {
+        sendInit();
+      }
+    }, delay);
   }
 
-  function start() {
-    if (stopped || window.isDestroyed()) return;
-    child = spawn(shell, [
-      '-NoProfile',
-      '-NonInteractive',
-      '-ExecutionPolicy',
-      'Bypass',
-      '-File',
-      scriptPath,
-    ], {
-      windowsHide: true,
-      stdio: ['pipe', 'pipe', 'ignore'],
-    });
-    output = createInterface({ input: child.stdout });
-    output.on('line', (line) => {
-      if (stopped) return;
-      if (line === 'ready') ready = true;
-      else if (line === 'fullscreen:1') onFullscreenChange?.(true);
-      else if (line === 'fullscreen:0') onFullscreenChange?.(false);
-      else if (line === 'pointer-busy:1') onPointerBusyChange?.(true);
-      else if (line === 'pointer-busy:0') onPointerBusyChange?.(false);
-      else if (line === 'restored') onRestored?.();
-    });
-    const scheduleRestart = () => {
-      ready = false;
-      cleanupChild();
-      onPointerBusyChange?.(false);
+  const sub = subscribe('surface', {
+    onReady() {
       if (stopped || window.isDestroyed()) return;
-      clearTimeout(restartTimer);
-      restartTimer = setTimeout(start, 1000);
-    };
-    child.once('error', scheduleRestart);
-    child.once('close', scheduleRestart);
-    child.stdin.on('error', () => {});
-    sendCommand(`${hwnd} ${process.pid} ${userHidden ? 1 : 0}`);
-  }
+      ready = false;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      sendInit();
+    },
+    onMessage(msg) {
+      if (stopped) return;
+      if (msg.type === 'ready') {
+        ready = true;
+        retryAttempts = 0;
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
+      } else if (msg.type === 'fullscreen') {
+        onFullscreenChange?.(Boolean(msg.value));
+      } else if (msg.type === 'pointer-busy') {
+        onPointerBusyChange?.(Boolean(msg.value));
+      } else if (msg.type === 'restored') {
+        onRestored?.();
+      } else if (msg.type === 'error') {
+        ready = false;
+        onPointerBusyChange?.(false);
+        scheduleReinit();
+      }
+    },
+    onDisconnect() {
+      ready = false;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      onPointerBusyChange?.(false);
+    },
+  });
 
-  start();
+  if (!sub) return null;
 
   return {
     setUserHidden(hidden) {
       const next = Boolean(hidden);
       if (userHidden === next) return;
       userHidden = next;
-      sendCommand(next ? 'hidden:1' : 'hidden:0');
+      sub.send(next ? 'hidden:1' : 'hidden:0');
+    },
+    setHideInFullscreen(value) {
+      const next = Boolean(value);
+      if (hideInFullscreen === next) return;
+      hideInFullscreen = next;
+      sub.send(next ? 'hide-fullscreen:1' : 'hide-fullscreen:0');
+    },
+    setPaused(value) {
+      const next = Boolean(value);
+      if (paused === next) return;
+      paused = next;
+      sub.send(next ? 'paused:1' : 'paused:0');
+      if (next) onPointerBusyChange?.(false);
     },
     preloadChime(wavPath) {
-      if (!wavPath || !child || child.killed || !child.stdin?.writable) return false;
-      sendCommand(`preload-chime:${wavPath}`);
-      return true;
+      if (!wavPath || !sub.isRunning()) return false;
+      return sub.send(`preload-chime:${wavPath}`);
     },
     warmChime(wavPath) {
-      if (!wavPath || !child || child.killed || !child.stdin?.writable) return false;
-      sendCommand(`warm-chime:${wavPath}`);
-      return true;
+      if (!wavPath || !sub.isRunning()) return false;
+      return sub.send(`warm-chime:${wavPath}`);
     },
     playChime(wavPath) {
-      if (!ready || !wavPath || !child || child.killed || !child.stdin?.writable) return false;
-      sendCommand(`chime:${wavPath}`);
-      return true;
+      if (!ready || !wavPath || !sub.isRunning()) return false;
+      return sub.send(`chime:${wavPath}`);
     },
     stop() {
       if (stopped) return;
       stopped = true;
-      clearTimeout(restartTimer);
-      cleanupChild();
+      ready = false;
+      clearTimeout(retryTimer);
+      retryTimer = undefined;
+      sub.send('stop');
+      sub.unsubscribe();
     },
   };
 }

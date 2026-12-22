@@ -1,29 +1,45 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { app, BrowserWindow, globalShortcut, ipcMain, Menu, powerMonitor, screen, Tray } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, Menu, powerMonitor, screen, session, Tray } = require('electron');
 const { watchBrowserMedia } = require('./browser-media.cjs');
 const { watchWindowsSurface } = require('./windows-surface.cjs');
+const { shutdownHelper } = require('./island-helper.cjs');
+
+process.on('uncaughtException', (error) => {
+  try { console.error('[island] Uncaught exception:', error); } catch {}
+});
+process.on('unhandledRejection', (reason) => {
+  try { console.error('[island] Unhandled rejection:', reason); } catch {}
+});
 
 const onWindows = process.platform === 'win32';
 const fixedBounds = onWindows || process.platform === 'darwin';
 const iconPath = path.join(__dirname, 'icon.ico');
 const hoverGrace = 44;
-const rimLightRadius = 68; // Matches the .rim-light mask in styles.css.
+const collapsedNearPad = 100;
+const staleTimerGraceMs = 60000;
+const rimLightRadius = 80; // Matches the .rim-light spot radius in styles.css.
 const centerPullRadius = 96;
 const centerEngageRadius = 42;
 const centerReleaseRadius = 60;
 const centerSnapThreshold = 60;
 const pointerBusyCooldownMs = 150;
+const rendererReloadDelaysMs = [500, 1500, 4000, 10000, 30000];
+const maxRendererReloads = 5;
+const rendererStableResetMs = 30000;
+const unresponsiveReloadDelayMs = 8000;
 const defaultShortcut = 'Alt+Shift+I';
 const validTopOffsets = new Set([0, 6, 12, 20]);
 const validHorizontalPositions = new Set(['left', 'center', 'right', 'custom']);
+const validClockFormats = new Set(['12h', '24h']);
 const defaultSettings = {
   toggleShortcut: defaultShortcut,
   hideInFullscreen: true,
   topOffset: 12,
   horizontalPosition: 'center',
   customX: 0.5,
+  clockFormat: '12h',
 };
 const windowSizes = {
   compact: { width: 208, height: 48 },
@@ -41,7 +57,10 @@ let surfaceWatcher;
 let hiddenForFullscreen = false;
 let hiddenByUser = false;
 let effectivelyHidden = false;
+let systemSuspended = false;
+let screenLocked = false;
 let registeredShortcut = '';
+let shortcutConflict = false;
 let settings = { ...defaultSettings };
 let quitting = false;
 let hideTimer;
@@ -50,6 +69,7 @@ let pointerTimer;
 let pointerInterval;
 let lastCursor;
 let lastRimPoint = null;
+let lastRimSentAt = 0;
 let cursorMovedAt = 0;
 let pointerRegion;
 let pointerOrigin;
@@ -71,17 +91,47 @@ let lastNativeAlarmAt = 0;
 let alarmFallbackTimer;
 let alarmWaveTimer;
 let playingHiddenWave = false;
+let reducedMotion = false;
+let rendererReloadCount = 0;
+let rendererReloadTimer;
+let rendererStableTimer;
+let unresponsiveReloadTimer;
+let lastIslandSize = null;
+let lastBounds = null;
+
+function hasExpectedFileSize(filePath, expectedBytes) {
+  try {
+    return fs.statSync(filePath).size === expectedBytes;
+  } catch {
+    return false;
+  }
+}
+
+function writeFileAtomic(target, buf) {
+  const tmp = `${target}.tmp`;
+  try {
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    fs.writeFileSync(tmp, buf);
+    fs.renameSync(tmp, target);
+  } catch (error) {
+    try { fs.rmSync(tmp, { force: true }); } catch {}
+    throw error;
+  }
+}
 
 function ensureAlarmWav() {
-  if (alarmWavPath && fs.existsSync(alarmWavPath)) return alarmWavPath;
-  const target = path.join(app.getPath('temp'), 'island-pomodoro-chime-v4.wav');
-  if (fs.existsSync(target)) {
-    alarmWavPath = target;
-    return alarmWavPath;
-  }
   const sampleRate = 22050;
   const totalSec = 1.75;
   const numSamples = Math.ceil(sampleRate * totalSec);
+  const dataSize = numSamples * 2;
+  const expectedBytes = 44 + dataSize;
+  const audioDir = path.join(app.getPath('userData'), 'audio');
+  const target = path.join(audioDir, 'island-pomodoro-chime-v4.wav');
+  if (alarmWavPath === target && hasExpectedFileSize(alarmWavPath, expectedBytes)) return alarmWavPath;
+  if (hasExpectedFileSize(target, expectedBytes)) {
+    alarmWavPath = target;
+    return alarmWavPath;
+  }
   const mix = new Float32Array(numSamples);
   // Warm, velvety Apple-style chime: soft F5 -> A5 + D5 bloom with felt-mallet attack.
   const voices = [
@@ -122,8 +172,7 @@ function ensureAlarmWav() {
       }
     }
   }
-  const dataSize = numSamples * 2;
-  const buf = Buffer.alloc(44 + dataSize);
+  const buf = Buffer.alloc(expectedBytes);
   buf.write('RIFF', 0);
   buf.writeUInt32LE(36 + dataSize, 4);
   buf.write('WAVE', 8);
@@ -147,22 +196,24 @@ function ensureAlarmWav() {
     const v = Math.max(-1, Math.min(1, lp * 0.58));
     buf.writeInt16LE(Math.round(v * 32767), 44 + i * 2);
   }
-  fs.writeFileSync(target, buf);
+  writeFileAtomic(target, buf);
   alarmWavPath = target;
   return alarmWavPath;
 }
 
 function ensureSilentWarmWav() {
-  if (silentWarmWavPath && fs.existsSync(silentWarmWavPath)) return silentWarmWavPath;
-  const target = path.join(app.getPath('temp'), 'island-audio-warm-v1.wav');
-  if (fs.existsSync(target)) {
-    silentWarmWavPath = target;
-    return silentWarmWavPath;
-  }
   const sampleRate = 22050;
   const numSamples = Math.ceil(sampleRate * 0.06);
   const dataSize = numSamples * 2;
-  const buf = Buffer.alloc(44 + dataSize);
+  const expectedBytes = 44 + dataSize;
+  const audioDir = path.join(app.getPath('userData'), 'audio');
+  const target = path.join(audioDir, 'island-audio-warm-v1.wav');
+  if (silentWarmWavPath === target && hasExpectedFileSize(silentWarmWavPath, expectedBytes)) return silentWarmWavPath;
+  if (hasExpectedFileSize(target, expectedBytes)) {
+    silentWarmWavPath = target;
+    return silentWarmWavPath;
+  }
+  const buf = Buffer.alloc(expectedBytes);
   buf.write('RIFF', 0);
   buf.writeUInt32LE(36 + dataSize, 4);
   buf.write('WAVE', 8);
@@ -176,7 +227,7 @@ function ensureSilentWarmWav() {
   buf.writeUInt16LE(16, 34);
   buf.write('data', 36);
   buf.writeUInt32LE(dataSize, 40);
-  fs.writeFileSync(target, buf);
+  writeFileAtomic(target, buf);
   silentWarmWavPath = target;
   return silentWarmWavPath;
 }
@@ -219,6 +270,9 @@ function playNativeAlarm() {
       windowsHide: true,
     });
     activeAlarmProcess = child;
+    child.on('error', () => {
+      if (activeAlarmProcess === child) activeAlarmProcess = undefined;
+    });
     child.on('exit', () => {
       if (activeAlarmProcess === child) activeAlarmProcess = undefined;
     });
@@ -236,12 +290,19 @@ function stopHiddenCompletionWave() {
 
 function triggerHiddenCompletionWave(playSound = false) {
   if (quitting || !island || island.isDestroyed()) return;
+  if (hiddenForFullscreen) {
+    stopHiddenCompletionWave();
+    clearTimeout(alarmFallbackTimer);
+    alarmFallbackTimer = undefined;
+    playNativeAlarm();
+    return;
+  }
   stopHiddenCompletionWave();
   playingHiddenWave = true;
   const { bounds, layout } = computeIslandGeometry();
   const { y: areaY } = screen.getPrimaryDisplay().workArea;
   // Sit flush with the top edge of the monitor so the hidden wave emanates from the screen edge.
-  island.setBounds({ ...bounds, y: areaY });
+  setIslandBounds({ ...bounds, y: areaY });
   sendLayout(layout, true);
   if (fixedBounds) island.setIgnoreMouseEvents(true);
   island.showInactive();
@@ -267,9 +328,65 @@ function scheduleAlarmFallback() {
   }, 320);
 }
 
-function fireScheduledPomodoro() {
+function clearPomodoroTimers() {
   clearTimeout(pomodoroWakeTimer);
   pomodoroWakeTimer = undefined;
+  clearTimeout(pomodoroWarmTimer);
+  pomodoroWarmTimer = undefined;
+}
+
+function schedulePomodoroTimers(endsAt) {
+  clearPomodoroTimers();
+  if (!Number.isFinite(endsAt)) {
+    scheduledTimerEndsAt = null;
+    return;
+  }
+  scheduledTimerEndsAt = endsAt;
+  if (onWindows) {
+    try { surfaceWatcher?.preloadChime(ensureAlarmWav()); } catch {}
+  }
+  const delay = Math.min(2147483647, Math.max(0, endsAt - Date.now()) + 2);
+  if (onWindows && delay > 900) {
+    // Silently wake an idle Windows audio endpoint ~800 ms before the chime fires.
+    pomodoroWarmTimer = setTimeout(() => {
+      pomodoroWarmTimer = undefined;
+      warmAudioEndpoint();
+    }, delay - 800);
+  }
+  pomodoroWakeTimer = setTimeout(fireScheduledPomodoro, delay);
+}
+
+function reconcileScheduledTimerOnWake() {
+  if (!Number.isFinite(scheduledTimerEndsAt)) return;
+  const remaining = scheduledTimerEndsAt - Date.now();
+  if (remaining > 0) {
+    schedulePomodoroTimers(scheduledTimerEndsAt);
+    return;
+  }
+  const overdueMs = -remaining;
+  if (overdueMs > staleTimerGraceMs) {
+    clearPomodoroTimers();
+    clearTimeout(alarmFallbackTimer);
+    alarmFallbackTimer = undefined;
+    scheduledTimerEndsAt = null;
+    return;
+  }
+  if (screenLocked) {
+    clearPomodoroTimers();
+    return;
+  }
+  fireScheduledPomodoro();
+}
+
+function sendSystemResume() {
+  if (island && !island.isDestroyed() && !island.webContents.isDestroyed()) {
+    island.webContents.send('island:system-resume');
+  }
+}
+
+function fireScheduledPomodoro() {
+  if (systemSuspended) return;
+  clearPomodoroTimers();
   scheduledTimerEndsAt = null;
   if (!island || island.isDestroyed() || island.webContents.isDestroyed()) {
     playNativeAlarm();
@@ -283,6 +400,7 @@ function fireScheduledPomodoro() {
 }
 
 const isHidden = () => hiddenByUser || (settings.hideInFullscreen && hiddenForFullscreen);
+const isSystemInactive = () => systemSuspended || screenLocked;
 
 function settingsFilePath() {
   return path.join(app.getPath('userData'), 'settings.json');
@@ -298,6 +416,7 @@ function loadSettings() {
         topOffset: validTopOffsets.has(raw.topOffset) ? raw.topOffset : defaultSettings.topOffset,
         horizontalPosition: validHorizontalPositions.has(raw.horizontalPosition) ? raw.horizontalPosition : defaultSettings.horizontalPosition,
         customX: Number.isFinite(raw.customX) ? Math.max(0, Math.min(1, raw.customX)) : defaultSettings.customX,
+        clockFormat: validClockFormats.has(raw.clockFormat) ? raw.clockFormat : defaultSettings.clockFormat,
       };
     }
   } catch {
@@ -306,10 +425,14 @@ function loadSettings() {
 }
 
 function saveSettings() {
+  const settingsPath = settingsFilePath();
+  const tmpPath = `${settingsPath}.tmp`;
   try {
-    fs.mkdirSync(app.getPath('userData'), { recursive: true });
-    fs.writeFileSync(settingsFilePath(), `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+    fs.mkdirSync(path.dirname(settingsPath), { recursive: true });
+    fs.writeFileSync(tmpPath, `${JSON.stringify(settings, null, 2)}\n`, 'utf8');
+    fs.renameSync(tmpPath, settingsPath);
   } catch {
+    try { fs.rmSync(tmpPath, { force: true }); } catch {}
     // Ignore write failures in read-only or restricted environments.
   }
 }
@@ -335,10 +458,12 @@ function getSettingsState() {
     version: app.getVersion(),
     toggleShortcut: settings.toggleShortcut,
     defaultShortcut,
+    shortcutConflict,
     hideInFullscreen: settings.hideInFullscreen,
     topOffset: settings.topOffset,
     horizontalPosition: settings.horizontalPosition,
     customX: settings.customX,
+    clockFormat: settings.clockFormat,
     hiddenByUser,
     canLaunchAtLogin: app.isPackaged,
     launchAtLogin: getLaunchAtLogin(),
@@ -360,6 +485,7 @@ function applyToggleShortcut(nextAccelerator) {
   }
   if (!normalized) {
     settings.toggleShortcut = '';
+    shortcutConflict = false;
     saveSettings();
     updateTrayMenu();
     notifySettingsWindow();
@@ -381,6 +507,8 @@ function applyToggleShortcut(nextAccelerator) {
         // Ignore restore failure.
       }
     }
+    shortcutConflict = Boolean(settings.toggleShortcut) && registeredShortcut !== settings.toggleShortcut;
+    notifySettingsWindow();
     return {
       ok: false,
       error: 'Shortcut is already in use or invalid',
@@ -388,6 +516,7 @@ function applyToggleShortcut(nextAccelerator) {
     };
   }
   registeredShortcut = normalized;
+  shortcutConflict = false;
   settings.toggleShortcut = normalized;
   saveSettings();
   updateTrayMenu();
@@ -395,8 +524,8 @@ function applyToggleShortcut(nextAccelerator) {
   return { ok: true, state: getSettingsState() };
 }
 
-function computeIslandGeometry() {
-  const { x: areaX, y: areaY, width: areaWidth } = screen.getPrimaryDisplay().workArea;
+function computeIslandGeometry(workAreaOverride) {
+  const { x: areaX, y: areaY, width: areaWidth } = workAreaOverride || screen.getPrimaryDisplay().workArea;
   const expandedSize = {
     width: Math.min(windowSizes.expanded.width, areaWidth),
     height: windowSizes.expanded.height + settings.topOffset,
@@ -444,7 +573,7 @@ function computeIslandGeometry() {
       x: winX,
       y: areaY,
     },
-    layout: { align, companion, offsetX, topOffset: settings.topOffset },
+    layout: { align, companion, offsetX, topOffset: settings.topOffset, clockFormat: settings.clockFormat },
     centerX,
     minCenter,
     maxCenter,
@@ -456,7 +585,7 @@ function computeIslandGeometry() {
 function sendLayout(layout, force = false) {
   if (!island || island.isDestroyed() || island.webContents.isDestroyed()
     || island.webContents.isLoadingMainFrame()) return;
-  const sig = `${layout.align}|${layout.companion}|${layout.offsetX}|${layout.topOffset ?? settings.topOffset}`;
+  const sig = `${layout.align}|${layout.companion}|${layout.offsetX}|${layout.topOffset ?? settings.topOffset}|${layout.clockFormat ?? settings.clockFormat}|${layout.gliding ? 1 : 0}`;
   if (!force && sig === lastLayoutSig) return;
   lastLayoutSig = sig;
   island.webContents.send('island:layout', layout);
@@ -471,11 +600,32 @@ function cancelSnapAnimation() {
   snapAnimationTimer = undefined;
 }
 
+function setIslandBounds(bounds) {
+  if (!island || island.isDestroyed()) return;
+  if (lastBounds
+    && lastBounds.x === bounds.x
+    && lastBounds.y === bounds.y
+    && lastBounds.width === bounds.width
+    && lastBounds.height === bounds.height) {
+    return;
+  }
+  const sizeChanged = !lastIslandSize || lastIslandSize.width !== bounds.width || lastIslandSize.height !== bounds.height;
+  if (sizeChanged) {
+    island.setResizable(true);
+    island.setBounds(bounds);
+    island.setResizable(false);
+    lastIslandSize = { width: bounds.width, height: bounds.height };
+  } else {
+    island.setBounds(bounds);
+  }
+  lastBounds = { x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height };
+}
+
 function positionIsland(forceLayout = false) {
   cancelSnapAnimation();
   if (!island || island.isDestroyed()) return;
   const { bounds, layout } = computeIslandGeometry();
-  island.setBounds(bounds);
+  setIslandBounds(bounds);
   if (fixedBounds) {
     pointerOrigin = island.getContentBounds();
     pointerInterval = pointerPollInterval();
@@ -486,16 +636,15 @@ function positionIsland(forceLayout = false) {
   }
 }
 
-function applyCustomCenter(centerX, minCenter, maxCenter) {
+function applyCustomCenter(centerX, minCenter, maxCenter, workAreaOverride) {
   if (!island || island.isDestroyed()) return;
   const span = Math.max(1, maxCenter - minCenter);
   settings.horizontalPosition = 'custom';
   settings.customX = Math.max(0, Math.min(1, (centerX - minCenter) / span));
-  const { bounds, layout } = computeIslandGeometry();
-  island.setBounds(bounds);
+  const { bounds, layout } = computeIslandGeometry(workAreaOverride);
+  setIslandBounds(bounds);
   if (fixedBounds) {
     pointerOrigin = island.getContentBounds();
-    pointerInterval = pointerPollInterval();
   }
   sendLayout(layout);
 }
@@ -520,9 +669,9 @@ function tickDragMagnet() {
   }
 
   let nextCenter = targetCenter;
-  if (dragState.magnetGlide) {
+  if (dragState.magnetGlide && !reducedMotion) {
     const { from, startedAt, duration, mode } = dragState.magnetGlide;
-    const t = Math.min(1, (Date.now() - startedAt) / duration);
+    const t = Math.min(1, (performance.now() - startedAt) / duration);
     let eased;
     if (mode === 'engage') {
       const c1 = 1.25;
@@ -539,23 +688,37 @@ function tickDragMagnet() {
       const stepMs = Math.max(4, Math.min(16, pointerInterval || 16));
       snapAnimationTimer = setTimeout(tickDragMagnet, stepMs);
     }
+  } else if (dragState.magnetGlide) {
+    dragState.magnetGlide = null;
   }
 
   dragState.currentCenter = nextCenter;
-  applyCustomCenter(nextCenter, dragState.minCenter, dragState.maxCenter);
+  applyCustomCenter(nextCenter, dragState.minCenter, dragState.maxCenter, dragState.workArea);
 }
 
-function settleToCenterQuietly(fromCenter, targetCenter) {
+function visualCenterForGeometry(geom) {
+  const visualWidth = pointerRegion?.width || (expanded ? 360 : 92);
+  if (geom.layout.align === 'left') return geom.areaX + 12 + visualWidth / 2;
+  if (geom.layout.align === 'right') return geom.areaX + geom.areaWidth - 12 - visualWidth / 2;
+  return geom.centerX;
+}
+
+function glideIslandTo(fromCenter, targetCenter, duration = 140) {
   cancelSnapAnimation();
+  stopPointerPoll();
   if (!island || island.isDestroyed()) return;
-  const duration = 120;
+  if (reducedMotion || Math.abs(fromCenter - targetCenter) < 1) {
+    positionIsland(true);
+    if (fixedBounds) schedulePointerPoll(pointerInterval || 16);
+    return;
+  }
   const stepMs = Math.max(4, Math.min(16, pointerInterval || 16));
-  const startedAt = Date.now();
+  const startedAt = performance.now();
 
   const tick = () => {
     snapAnimationTimer = undefined;
     if (!island || island.isDestroyed() || dragState || isHidden()) return;
-    const t = Math.min(1, (Date.now() - startedAt) / duration);
+    const t = Math.min(1, (performance.now() - startedAt) / duration);
     const eased = 1 - ((1 - t) ** 3);
     const currentCenter = Math.round(fromCenter + (targetCenter - fromCenter) * eased);
 
@@ -577,13 +740,13 @@ function settleToCenterQuietly(fromCenter, targetCenter) {
     const winX = Math.max(areaX, Math.min(currentCenter - halfWin, areaX + areaWidth - size.width));
     const offsetX = currentCenter - (winX + halfWin);
     const companion = currentCenter + 192 + 216 + 12 > areaX + areaWidth ? 'left' : 'right';
-    island.setBounds({ ...size, x: winX, y: areaY });
+    setIslandBounds({ ...size, x: winX, y: areaY });
     if (fixedBounds) pointerOrigin = island.getContentBounds();
-    sendLayout({ align: 'center', companion, offsetX, topOffset: settings.topOffset });
+    sendLayout({ align: 'center', companion, offsetX, topOffset: settings.topOffset, clockFormat: settings.clockFormat, gliding: true });
     snapAnimationTimer = setTimeout(tick, stepMs);
   };
 
-  snapAnimationTimer = setTimeout(tick, stepMs);
+  tick();
 }
 
 function finishHide() {
@@ -598,10 +761,11 @@ function stopPointerPoll() {
   clearTimeout(pointerTimer);
   pointerTimer = undefined;
   lastRimPoint = null;
+  lastRimSentAt = 0;
 }
 
 function schedulePointerPoll(delay) {
-  if (!fixedBounds || isHidden() || quitting || !island || island.isDestroyed()) return;
+  if (!fixedBounds || isHidden() || isSystemInactive() || quitting || !island || island.isDestroyed()) return;
   clearTimeout(pointerTimer);
   pointerTimer = setTimeout(updatePointerZone, delay);
 }
@@ -622,7 +786,7 @@ function pointerPollInterval() {
 }
 
 function ensureIslandVisible() {
-  if (quitting || !island || island.isDestroyed() || isHidden()) return;
+  if (quitting || !island || island.isDestroyed() || isHidden() || isSystemInactive()) return;
   stopHiddenCompletionWave();
   clearTimeout(hideTimer);
   hideTimer = undefined;
@@ -714,6 +878,28 @@ function pointInSurface(x, y, surface) {
   return surface && pointInPill(x - surface.x, y - surface.y, surface);
 }
 
+function pauseForSystemInactive() {
+  cancelSnapAnimation();
+  clearTimeout(showSettleTimer);
+  showSettleTimer = undefined;
+  stopPointerPoll();
+  dragState = null;
+  shrinkHold = undefined;
+  insideVisual = false;
+  insideZone = false;
+  pointerActionActive = false;
+  pointerActionEndedAt = 0;
+  if (fixedBounds && island && !island.isDestroyed()) {
+    island.setIgnoreMouseEvents(true);
+  }
+  if (island && !island.isDestroyed() && !island.webContents.isDestroyed()
+    && !island.webContents.isLoadingMainFrame()) {
+    island.webContents.send('island:pointer-zone', false);
+  }
+  mediaWatcher?.setPaused(true);
+  surfaceWatcher?.setPaused(true);
+}
+
 function pointInGrace(x, y, surface) {
   return surface && x >= surface.x - hoverGrace && x < surface.x + surface.width + hoverGrace
     && y >= surface.y - hoverGrace && y < surface.y + surface.height + hoverGrace;
@@ -727,24 +913,50 @@ function readSurface(region) {
 }
 
 // The transparent margin passes clicks through, so DOM pointer events stop at the rim.
-function updateRimPosition(x, y) {
+function updateRimPosition(x, y, now = Date.now()) {
   if (!pointerRegion.expanded && !lastRimPoint) return;
-  const localX = x - pointerRegion.x;
-  const localY = y - pointerRegion.y;
+  const localX = Math.round(x - pointerRegion.x);
+  const localY = Math.round(y - pointerRegion.y);
   const edgeDistance = Math.min(localX, localY, pointerRegion.width - localX, pointerRegion.height - localY);
   if (pointerRegion.expanded && edgeDistance < rimLightRadius && pointInGrace(x, y, pointerRegion)) {
-    if (localX === lastRimPoint?.x && localY === lastRimPoint?.y) return;
+    const minInterval = Math.max(16, pointerInterval || 16);
+    if (now - lastRimSentAt < minInterval) return;
+    if (lastRimPoint && Math.hypot(localX - lastRimPoint.x, localY - lastRimPoint.y) <= 2) return;
     lastRimPoint = { x: localX, y: localY };
+    lastRimSentAt = now;
   } else {
     if (!lastRimPoint) return;
     lastRimPoint = null;
+    lastRimSentAt = now;
   }
   island.webContents.send('island:rim-position', lastRimPoint);
 }
 
+function pointInExpandedBox(x, y, surface, pad) {
+  return Boolean(surface
+    && x >= surface.x - pad && x < surface.x + surface.width + pad
+    && y >= surface.y - pad && y < surface.y + surface.height + pad);
+}
+
+function isNearCollapsedIsland(x, y) {
+  if (pointerRegion) {
+    return pointInExpandedBox(x, y, pointerRegion, collapsedNearPad)
+      || pointInExpandedBox(x, y, pointerRegion.companion, collapsedNearPad);
+  }
+  const width = windowSizes.compact.width;
+  const originWidth = pointerOrigin?.width || windowSizes.expanded.width;
+  const fallback = {
+    x: Math.round((originWidth - width) / 2),
+    y: 0,
+    width,
+    height: windowSizes.compact.height + settings.topOffset,
+  };
+  return pointInExpandedBox(x, y, fallback, collapsedNearPad);
+}
+
 function updatePointerZone() {
   pointerTimer = undefined;
-  if (isHidden() || quitting || !island || island.isDestroyed()) return;
+  if (isHidden() || isSystemInactive() || quitting || !island || island.isDestroyed()) return;
   if (dragState) {
     schedulePointerPoll(pointerInterval || 16);
     return;
@@ -755,7 +967,8 @@ function updatePointerZone() {
   }
   const cursor = screen.getCursorScreenPoint();
   const now = Date.now();
-  if (cursor.x !== lastCursor?.x || cursor.y !== lastCursor?.y) {
+  const cursorChanged = cursor.x !== lastCursor?.x || cursor.y !== lastCursor?.y;
+  if (cursorChanged) {
     lastCursor = cursor;
     cursorMovedAt = now;
   }
@@ -788,24 +1001,88 @@ function updatePointerZone() {
     insideZone = zone;
     island.webContents.send('island:pointer-zone', zone, x);
   }
-  updateRimPosition(x, y);
+  if (cursorChanged || (!pointerRegion.expanded && lastRimPoint)) {
+    updateRimPosition(x, y, now);
+  }
+  const isExpanded = Boolean(pointerRegion.expanded);
   const nearIsland = visual || zone || Boolean(shrinkHold)
-    || (y >= -hoverGrace - 20 && y <= windowSizes.expanded.height + hoverGrace + 60
-      && x >= -hoverGrace - 60 && x <= windowSizes.expanded.width + hoverGrace + 60);
+    || (isExpanded
+      ? (y >= -hoverGrace - 20 && y <= windowSizes.expanded.height + hoverGrace + 60
+        && x >= -hoverGrace - 60 && x <= windowSizes.expanded.width + hoverGrace + 60)
+      : isNearCollapsedIsland(x, y));
   // Track a moving pointer at the display rate without querying the display on every tick.
-  const idle = now - cursorMovedAt > 500;
-  schedulePointerPoll(nearIsland ? (idle ? 32 : pointerInterval) : (idle ? 90 : 50));
+  const idleMs = now - cursorMovedAt;
+  const idle = idleMs > 500;
+  const deepIdle = !isExpanded && !nearIsland && idleMs > 1500;
+  schedulePointerPoll(nearIsland ? (idle ? 32 : pointerInterval) : (deepIdle ? 160 : (idle ? 90 : 50)));
+}
+
+function clearRendererRecoveryTimers() {
+  clearTimeout(rendererReloadTimer);
+  rendererReloadTimer = undefined;
+  clearTimeout(rendererStableTimer);
+  rendererStableTimer = undefined;
+  clearTimeout(unresponsiveReloadTimer);
+  unresponsiveReloadTimer = undefined;
+}
+
+function resetRendererInteractionState() {
+  cancelSnapAnimation();
+  dragState = null;
+  expanded = false;
+  shrinkHold = undefined;
+  insideVisual = false;
+  insideZone = false;
+  lastRimPoint = null;
+  lastRimSentAt = 0;
+  stopPointerPoll();
+  if (fixedBounds && island && !island.isDestroyed()) {
+    island.setIgnoreMouseEvents(true);
+  }
+  mediaWatcher?.setMediaPanelOpen(false);
+}
+
+function scheduleRendererRecoveryReset() {
+  clearTimeout(rendererStableTimer);
+  rendererStableTimer = setTimeout(() => {
+    rendererStableTimer = undefined;
+    if (!quitting && island && !island.isDestroyed() && !island.webContents.isDestroyed()) {
+      rendererReloadCount = 0;
+    }
+  }, rendererStableResetMs);
+}
+
+function scheduleIslandReload() {
+  if (quitting || !island || island.isDestroyed()) return;
+  if (rendererReloadTimer) return;
+  if (rendererReloadCount >= maxRendererReloads) {
+    try { console.error('[island] Renderer reload limit reached; skipping further automatic reloads.'); } catch {}
+    return;
+  }
+  const delay = rendererReloadDelaysMs[Math.min(rendererReloadCount, rendererReloadDelaysMs.length - 1)];
+  rendererReloadCount += 1;
+  clearTimeout(rendererStableTimer);
+  rendererStableTimer = undefined;
+  rendererReloadTimer = setTimeout(() => {
+    rendererReloadTimer = undefined;
+    if (quitting || !island || island.isDestroyed() || island.webContents.isDestroyed()) return;
+    island.loadFile(path.join(__dirname, 'index.html'));
+  }, delay);
 }
 
 function createIsland() {
+  clearRendererRecoveryTimers();
   expanded = false;
   hiddenForFullscreen = false;
   pointerRegion = undefined;
   shrinkHold = undefined;
   insideVisual = false;
   insideZone = false;
+  const initialBounds = islandBounds();
+  lastIslandSize = { width: initialBounds.width, height: initialBounds.height };
+  lastBounds = { x: initialBounds.x, y: initialBounds.y, width: initialBounds.width, height: initialBounds.height };
   island = new BrowserWindow({
-    ...islandBounds(),
+    ...initialBounds,
     title: 'Island',
     icon: iconPath,
     ...(onWindows ? { type: 'toolbar', skipTaskbar: true } : {}),
@@ -826,16 +1103,56 @@ function createIsland() {
       sandbox: true,
       nodeIntegration: false,
       backgroundThrottling: false,
+      devTools: !app.isPackaged,
     },
   });
 
   island.setAlwaysOnTop(true, 'screen-saver');
   island.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   island.webContents.on('will-navigate', (event) => event.preventDefault());
-  island.webContents.on('render-process-gone', () => {
-    if (!quitting && island && !island.isDestroyed()) {
-      island.loadFile(path.join(__dirname, 'index.html'));
+  island.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  island.webContents.on('did-start-loading', () => {
+    pointerRegion = undefined;
+  });
+  island.webContents.on('before-input-event', (event, input) => {
+    if (input.type !== 'keyDown') return;
+    const key = typeof input.key === 'string' ? input.key.toLowerCase() : '';
+    const ctrl = input.control || input.meta;
+    const isClose = (input.alt && key === 'f4') || (ctrl && !input.alt && key === 'w');
+    const isReload = key === 'f5' || (ctrl && !input.alt && key === 'r');
+    const isZoom = ctrl && !input.alt && (
+      key === '+' || key === '=' || key === '-' || key === '_' || key === '0'
+      || input.code === 'NumpadAdd' || input.code === 'NumpadSubtract'
+    );
+    if (isClose || isReload || isZoom) {
+      event.preventDefault();
     }
+  });
+  island.webContents.on('render-process-gone', (_event, details) => {
+    clearTimeout(unresponsiveReloadTimer);
+    unresponsiveReloadTimer = undefined;
+    pointerRegion = undefined;
+    resetRendererInteractionState();
+    if (quitting || details?.reason === 'clean-exit' || !island || island.isDestroyed()) return;
+    try {
+      console.error(`[island] Renderer process gone (${details?.reason || 'unknown'}, exitCode=${details?.exitCode ?? 'unknown'}).`);
+    } catch {}
+    scheduleIslandReload();
+  });
+  island.on('unresponsive', () => {
+    if (quitting || !island || island.isDestroyed() || unresponsiveReloadTimer) return;
+    try { console.warn('[island] Renderer became unresponsive; waiting before recovery.'); } catch {}
+    unresponsiveReloadTimer = setTimeout(() => {
+      unresponsiveReloadTimer = undefined;
+      if (quitting || !island || island.isDestroyed()) return;
+      pointerRegion = undefined;
+      resetRendererInteractionState();
+      scheduleIslandReload();
+    }, unresponsiveReloadDelayMs);
+  });
+  island.on('responsive', () => {
+    clearTimeout(unresponsiveReloadTimer);
+    unresponsiveReloadTimer = undefined;
   });
   if (fixedBounds) {
     island.setIgnoreMouseEvents(true);
@@ -843,10 +1160,23 @@ function createIsland() {
     pointerInterval = pointerPollInterval();
   }
   island.webContents.on('did-finish-load', () => {
+    clearTimeout(unresponsiveReloadTimer);
+    unresponsiveReloadTimer = undefined;
+    resetRendererInteractionState();
     lastLayoutSig = '';
+    if (!island || island.isDestroyed()) return;
+    scheduleRendererRecoveryReset();
     sendLayout(computeIslandGeometry().layout, true);
-    island?.webContents.send('island:browser-media', browserMedia);
-    if (island?.isVisible() && !isHidden()) sendVisibility(true);
+    if (!island.webContents.isDestroyed()) {
+      island.webContents.send('island:browser-media', browserMedia);
+    }
+    if (island.isVisible() && !isHidden()) {
+      sendVisibility(true);
+      if (fixedBounds) {
+        pointerOrigin = island.getContentBounds();
+        schedulePointerPoll(pointerPollInterval());
+      }
+    }
   });
   island.once('ready-to-show', () => {
     if (!island || island.isDestroyed()) return;
@@ -863,6 +1193,8 @@ function createIsland() {
       surfaceWatcher?.stop();
       surfaceWatcher = watchWindowsSurface(island, {
         initialUserHidden: hiddenByUser,
+        initialPaused: isSystemInactive(),
+        initialHideInFullscreen: settings.hideInFullscreen,
         onFullscreenChange: setFullscreenHidden,
         onPointerBusyChange: (busy) => {
           if (pointerActionActive && !busy) pointerActionEndedAt = Date.now();
@@ -876,7 +1208,7 @@ function createIsland() {
             setFullscreenHidden(false);
             return;
           }
-          if (isHidden()) return;
+          if (isHidden() || isSystemInactive()) return;
           island.showInactive();
           if (fixedBounds) {
             pointerOrigin = island.getContentBounds();
@@ -897,16 +1229,14 @@ function createIsland() {
     }
   });
   island.on('closed', () => {
+    clearRendererRecoveryTimers();
     cancelSnapAnimation();
     stopPointerPoll();
     pointerActionActive = false;
     pointerActionEndedAt = 0;
     clearTimeout(hideTimer);
     clearTimeout(showSettleTimer);
-    clearTimeout(pomodoroWakeTimer);
-    pomodoroWakeTimer = undefined;
-    clearTimeout(pomodoroWarmTimer);
-    pomodoroWarmTimer = undefined;
+    clearPomodoroTimers();
     clearTimeout(alarmFallbackTimer);
     alarmFallbackTimer = undefined;
     scheduledTimerEndsAt = null;
@@ -928,7 +1258,7 @@ function openSettingsWindow() {
   }
   settingsWindow = new BrowserWindow({
     width: 356,
-    height: 458,
+    height: 516,
     title: 'Island Settings',
     icon: iconPath,
     show: false,
@@ -946,10 +1276,24 @@ function openSettingsWindow() {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
+      devTools: !app.isPackaged,
     },
   });
   settingsWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   settingsWindow.webContents.on('will-navigate', (event) => event.preventDefault());
+  settingsWindow.webContents.on('will-attach-webview', (event) => event.preventDefault());
+  settingsWindow.webContents.on('render-process-gone', (_event, details) => {
+    if (details?.reason && details.reason !== 'clean-exit') {
+      try {
+        console.error(`[island] Settings renderer process gone (${details.reason}, exitCode=${details.exitCode ?? 'unknown'}).`);
+      } catch {}
+    }
+    const win = settingsWindow;
+    settingsWindow = undefined;
+    if (win && !win.isDestroyed()) {
+      win.destroy();
+    }
+  });
   settingsWindow.once('ready-to-show', () => {
     if (!settingsWindow || settingsWindow.isDestroyed()) return;
     settingsWindow.show();
@@ -999,13 +1343,15 @@ function createTray() {
 }
 
 function isIslandFrame(event) {
-  return island && event.sender === island.webContents
-    && event.senderFrame === island.webContents.mainFrame;
+  return Boolean(island && !island.isDestroyed() && !island.webContents.isDestroyed()
+    && event.sender === island.webContents
+    && event.senderFrame === island.webContents.mainFrame);
 }
 
 function isSettingsFrame(event) {
-  return settingsWindow && event.sender === settingsWindow.webContents
-    && event.senderFrame === settingsWindow.webContents.mainFrame;
+  return Boolean(settingsWindow && !settingsWindow.isDestroyed() && !settingsWindow.webContents.isDestroyed()
+    && event.sender === settingsWindow.webContents
+    && event.senderFrame === settingsWindow.webContents.mainFrame);
 }
 
 if (!app.requestSingleInstanceLock()) {
@@ -1048,18 +1394,30 @@ if (!app.requestSingleInstanceLock()) {
     } else if (key === 'hideInFullscreen' && typeof value === 'boolean') {
       settings.hideInFullscreen = value;
       saveSettings();
+      surfaceWatcher?.setHideInFullscreen(settings.hideInFullscreen);
       syncIslandVisibility();
     } else if (key === 'topOffset' && validTopOffsets.has(value)) {
       settings.topOffset = value;
       saveSettings();
       positionIsland();
+    } else if (key === 'clockFormat' && validClockFormats.has(value)) {
+      settings.clockFormat = value;
+      saveSettings();
+      sendLayout(computeIslandGeometry().layout);
     } else if (key === 'horizontalPosition' && validHorizontalPositions.has(value) && value !== 'custom') {
+      const prevCenter = visualCenterForGeometry(computeIslandGeometry());
       settings.horizontalPosition = value;
       if (value === 'left') settings.customX = 0;
       else if (value === 'center') settings.customX = 0.5;
       else if (value === 'right') settings.customX = 1;
       saveSettings();
-      positionIsland();
+      const nextCenter = visualCenterForGeometry(computeIslandGeometry());
+      if (!isHidden() && island && !island.isDestroyed() && island.isVisible()
+        && !reducedMotion && Math.abs(prevCenter - nextCenter) >= 1) {
+        glideIslandTo(prevCenter, nextCenter, 190);
+      } else {
+        positionIsland();
+      }
     }
     const state = getSettingsState();
     notifySettingsWindow();
@@ -1126,7 +1484,9 @@ if (!app.requestSingleInstanceLock()) {
     const seek = browserMedia?.timeline?.seek;
     if (isIslandFrame(event) && Number.isFinite(seconds) && typeof sessionKey === 'string'
       && browserMedia?.sessionKey === sessionKey && seek) {
-      mediaWatcher?.seek(Math.max(seek.min, Math.min(seek.max, seconds)));
+      const min = Number.isFinite(seek.min) ? Math.max(0, seek.min) : 0;
+      const max = Number.isFinite(seek.max) ? Math.max(min, seek.max) : Math.max(min, seconds);
+      mediaWatcher?.seek(Math.max(0, Math.min(max, Math.max(min, seconds))));
     }
   });
 
@@ -1140,9 +1500,11 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   ipcMain.on('island:browser-select-source', (event, sourceId) => {
-    if (isIslandFrame(event) && typeof sourceId === 'string' && sourceId.trim()) {
-      mediaWatcher?.selectSource(sourceId.trim());
-    }
+    if (!isIslandFrame(event) || typeof sourceId !== 'string' || /[\x00-\x1f\x7f]/.test(sourceId)) return;
+    const trimmed = sourceId.trim();
+    if (!trimmed) return;
+    if (!Array.isArray(browserMedia?.sources) || !browserMedia.sources.some((source) => source.id === trimmed)) return;
+    mediaWatcher?.selectSource(trimmed);
   });
 
   ipcMain.on('island:media-panel-open', (event, open) => {
@@ -1153,27 +1515,7 @@ if (!app.requestSingleInstanceLock()) {
 
   ipcMain.on('island:timer-schedule', (event, endsAt) => {
     if (!isIslandFrame(event)) return;
-    clearTimeout(pomodoroWakeTimer);
-    pomodoroWakeTimer = undefined;
-    clearTimeout(pomodoroWarmTimer);
-    pomodoroWarmTimer = undefined;
-    if (!Number.isFinite(endsAt)) {
-      scheduledTimerEndsAt = null;
-      return;
-    }
-    scheduledTimerEndsAt = endsAt;
-    if (onWindows) {
-      try { surfaceWatcher?.preloadChime(ensureAlarmWav()); } catch {}
-    }
-    const delay = Math.max(0, endsAt - Date.now()) + 2;
-    if (onWindows && delay > 900) {
-      // Silently wake an idle Windows audio endpoint ~800 ms before the chime fires.
-      pomodoroWarmTimer = setTimeout(() => {
-        pomodoroWarmTimer = undefined;
-        warmAudioEndpoint();
-      }, delay - 800);
-    }
-    pomodoroWakeTimer = setTimeout(fireScheduledPomodoro, delay);
+    schedulePomodoroTimers(endsAt);
   });
 
   ipcMain.on('island:play-alarm', (event) => {
@@ -1192,11 +1534,16 @@ if (!app.requestSingleInstanceLock()) {
     alarmFallbackTimer = undefined;
   });
 
+  ipcMain.on('island:reduced-motion', (event, value) => {
+    if (isIslandFrame(event) && typeof value === 'boolean') reducedMotion = value;
+  });
+
   ipcMain.on('island:drag-start', (event) => {
     if (!isIslandFrame(event) || !island || island.isDestroyed()) return;
     cancelSnapAnimation();
     const cursor = screen.getCursorScreenPoint();
-    const geom = computeIslandGeometry();
+    const workArea = screen.getPrimaryDisplay().workArea;
+    const geom = computeIslandGeometry(workArea);
     const mid = geom.areaX + Math.round(geom.areaWidth / 2);
     dragState = {
       startCursorX: cursor.x,
@@ -1209,6 +1556,7 @@ if (!app.requestSingleInstanceLock()) {
       maxCenter: geom.maxCenter,
       areaX: geom.areaX,
       areaWidth: geom.areaWidth,
+      workArea: { x: workArea.x, y: workArea.y, width: workArea.width },
     };
     if (fixedBounds) {
       insideVisual = true;
@@ -1227,10 +1575,10 @@ if (!app.requestSingleInstanceLock()) {
 
     if (!dragState.inCenterZone && absDist <= centerEngageRadius) {
       dragState.inCenterZone = true;
-      dragState.magnetGlide = {
+      dragState.magnetGlide = reducedMotion ? null : {
         from: dragState.currentCenter,
-        startedAt: Date.now(),
-        duration: 160,
+        startedAt: performance.now(),
+        duration: 150,
         mode: 'engage',
       };
       if (!island.webContents.isDestroyed()) {
@@ -1238,10 +1586,10 @@ if (!app.requestSingleInstanceLock()) {
       }
     } else if (dragState.inCenterZone && absDist > centerReleaseRadius) {
       dragState.inCenterZone = false;
-      dragState.magnetGlide = {
+      dragState.magnetGlide = reducedMotion ? null : {
         from: dragState.currentCenter,
-        startedAt: Date.now(),
-        duration: 200,
+        startedAt: performance.now(),
+        duration: 170,
         mode: 'release',
       };
       if (!island.webContents.isDestroyed()) {
@@ -1261,23 +1609,26 @@ if (!app.requestSingleInstanceLock()) {
     const mid = dragState.areaX + Math.round(dragState.areaWidth / 2);
     const fromCenter = geom.centerX;
     const rawDist = Math.abs(dragState.lastRawCenter - mid);
-    let snappedCenter = false;
+    let snapped = false;
     if (dragState.inCenterZone || rawDist <= centerSnapThreshold || Math.abs(fromCenter - mid) <= centerSnapThreshold) {
       settings.horizontalPosition = 'center';
       settings.customX = 0.5;
-      snappedCenter = true;
+      snapped = true;
     } else if (fromCenter - dragState.minCenter <= 16) {
       settings.horizontalPosition = 'left';
       settings.customX = 0;
+      snapped = true;
     } else if (dragState.maxCenter - fromCenter <= 16) {
       settings.horizontalPosition = 'right';
       settings.customX = 1;
+      snapped = true;
     }
     dragState = null;
     saveSettings();
     notifySettingsWindow();
-    if (snappedCenter && Math.abs(fromCenter - mid) >= 1) {
-      settleToCenterQuietly(fromCenter, mid);
+    const targetCenter = visualCenterForGeometry(computeIslandGeometry());
+    if (snapped && Math.abs(fromCenter - targetCenter) >= 1) {
+      glideIslandTo(fromCenter, targetCenter, 140);
     } else {
       positionIsland(true);
       if (fixedBounds) schedulePointerPoll(pointerInterval || 16);
@@ -1285,6 +1636,9 @@ if (!app.requestSingleInstanceLock()) {
   });
 
   app.whenReady().then(() => {
+    session.defaultSession.setPermissionRequestHandler((_wc, _permission, callback) => callback(false));
+    session.defaultSession.setPermissionCheckHandler(() => false);
+    Menu.setApplicationMenu(null);
     loadSettings();
     if (onWindows) {
       app.setAppUserModelId('app.island.desktop');
@@ -1305,19 +1659,52 @@ if (!app.requestSingleInstanceLock()) {
         island.webContents.send('island:browser-media', session);
       }
     });
-    screen.on('display-metrics-changed', () => positionIsland(true));
-    screen.on('display-added', () => positionIsland(true));
-    screen.on('display-removed', () => positionIsland(true));
+    const handleDisplayChange = () => {
+      dragState = null;
+      lastIslandSize = null;
+      lastBounds = null;
+      cancelSnapAnimation();
+      positionIsland(true);
+    };
+    screen.on('display-metrics-changed', handleDisplayChange);
+    screen.on('display-added', handleDisplayChange);
+    screen.on('display-removed', handleDisplayChange);
+    powerMonitor.on('suspend', () => {
+      systemSuspended = true;
+      clearPomodoroTimers();
+      pauseForSystemInactive();
+    });
+    powerMonitor.on('lock-screen', () => {
+      screenLocked = true;
+      pauseForSystemInactive();
+    });
     powerMonitor.on('resume', () => {
-      ensureIslandVisible();
-      if (Number.isFinite(scheduledTimerEndsAt) && Date.now() >= scheduledTimerEndsAt) {
-        fireScheduledPomodoro();
+      if (quitting) return;
+      systemSuspended = false;
+      reconcileScheduledTimerOnWake();
+      if (!isSystemInactive()) {
+        mediaWatcher?.setPaused(false);
+        surfaceWatcher?.setPaused(false);
+        if (!isHidden()) ensureIslandVisible();
+        sendSystemResume();
       }
     });
-    powerMonitor.on('unlock-screen', ensureIslandVisible);
+    powerMonitor.on('unlock-screen', () => {
+      if (quitting) return;
+      screenLocked = false;
+      reconcileScheduledTimerOnWake();
+      if (!isSystemInactive()) {
+        mediaWatcher?.setPaused(false);
+        surfaceWatcher?.setPaused(false);
+        if (!isHidden()) ensureIslandVisible();
+        sendSystemResume();
+      }
+    });
     app.on('activate', () => {
       if (!island) createIsland();
     });
+  }).catch((error) => {
+    try { console.error('[island] Startup failed:', error); } catch {}
   });
 
   app.on('window-all-closed', () => {
@@ -1328,12 +1715,14 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('before-quit', () => {
     quitting = true;
+    clearRendererRecoveryTimers();
     clearTimeout(alarmFallbackTimer);
     alarmFallbackTimer = undefined;
     globalShortcut.unregisterAll();
     tray?.destroy();
     mediaWatcher?.stop();
     surfaceWatcher?.stop();
+    shutdownHelper();
     if (activeAlarmProcess && !activeAlarmProcess.killed) {
       try { activeAlarmProcess.kill(); } catch {}
     }

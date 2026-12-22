@@ -5,19 +5,42 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src data:; base-uri 'none'; form-action 'none'">
   <title>Island</title>
-  <link rel="stylesheet" href="../node_modules/lucide-static/font/lucide.css">
   <link rel="stylesheet" href="styles.css">
   <script src="renderer.js" defer></script>
 </head>
 <body>
-  <canvas class="completion-wave" id="completion-wave" aria-hidden="true"></canvas>
+  <svg hidden aria-hidden="true">
+    <defs>
+      <symbol id="icon-calendar-days" viewBox="0 0 24 24"><path d="M8 2v3"/><path d="M16 2v3"/><rect x="3" y="3" width="18" height="18" rx="2"/><path d="M3 9h18"/><path d="M8 13h.01"/><path d="M12 13h.01"/><path d="M16 13h.01"/><path d="M8 17h.01"/><path d="M12 17h.01"/><path d="M16 17h.01"/></symbol>
+      <symbol id="icon-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+      <symbol id="icon-chevron-left" viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></symbol>
+      <symbol id="icon-chevron-right" viewBox="0 0 24 24"><path d="m9 18 6-6-6-6"/></symbol>
+      <symbol id="icon-layers" viewBox="0 0 24 24"><path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83z"/><path d="M2 12a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 12"/><path d="M2 17a1 1 0 0 0 .58.91l8.6 3.91a2 2 0 0 0 1.65 0l8.58-3.9A1 1 0 0 0 22 17"/></symbol>
+      <symbol id="icon-list-todo" viewBox="0 0 24 24"><path d="M13 5h8"/><path d="M13 12h8"/><path d="M13 19h8"/><path d="m3 17 2 2 4-4"/><rect x="3" y="4" width="6" height="6" rx="1"/></symbol>
+      <symbol id="icon-minus" viewBox="0 0 24 24"><path d="M5 12h14"/></symbol>
+      <symbol id="icon-music-2" viewBox="0 0 24 24"><path d="m19 6-5.2-3.9a.5.5 0 0 0-.8.4V18"/><circle cx="9" cy="18" r="4"/></symbol>
+      <symbol id="icon-pencil" viewBox="0 0 24 24"><path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z"/><path d="m15 5 4 4"/></symbol>
+      <symbol id="icon-pin" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></symbol>
+      <symbol id="icon-plus" viewBox="0 0 24 24"><path d="M5 12h14"/><path d="M12 5v14"/></symbol>
+      <symbol id="icon-rotate-ccw" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></symbol>
+      <symbol id="icon-skip-back" viewBox="0 0 24 24"><path d="M17.971 4.285A2 2 0 0 1 21 6v12a2 2 0 0 1-3.029 1.715l-9.997-5.998a2 2 0 0 1-.003-3.432z"/><path d="M3 20V4"/></symbol>
+      <symbol id="icon-skip-forward" viewBox="0 0 24 24"><path d="M21 4v16"/><path d="M6.029 4.285A2 2 0 0 0 3 6v12a2 2 0 0 0 3.029 1.715l9.997-5.998a2 2 0 0 0 .003-3.432z"/></symbol>
+      <symbol id="icon-timer" viewBox="0 0 24 24"><line x1="10" x2="14" y1="2" y2="2"/><line x1="12" x2="15" y1="14" y2="11"/><circle cx="12" cy="14" r="8"/></symbol>
+      <symbol id="icon-trash-2" viewBox="0 0 24 24"><path d="M10 11v6"/><path d="M14 11v6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M3 6h18"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></symbol>
+      <symbol id="icon-video" viewBox="0 0 24 24"><path d="m16 13 5.223 3.482a.5.5 0 0 0 .777-.416V7.87a.5.5 0 0 0-.752-.432L16 10.5"/><rect x="2" y="6" width="14" height="12" rx="2"/></symbol>
+      <symbol id="icon-x" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></symbol>
+    </defs>
+  </svg>
+  <canvas class="completion-wave" id="completion-wave" width="1" height="1" aria-hidden="true"></canvas>
   <div class="hover-zone" data-visibility="hidden">
   <main class="island" data-expanded="false" data-panel="panel-calendar" aria-label="Island">
     <div class="compact">
       <button class="compact-open" id="expand" type="button" aria-label="Expand Island" aria-expanded="false" aria-controls="expanded">
         <span class="compact-zone compact-time" id="compact-time" data-tab="calendar">
-          <span class="compact-time-dot" id="compact-time-dot" hidden aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16"><circle class="compact-time-ring" cx="8" cy="8" r="2.4"/><circle class="compact-time-core" cx="8" cy="8" r="2.4"/></svg></span>
-          <span id="compact-time-text"></span>
+          <span class="compact-time-clock">
+            <span id="compact-time-text"></span>
+            <span class="compact-time-dot" id="compact-time-dot" hidden aria-hidden="true"><span class="compact-time-ring"></span><span class="compact-time-core"></span></span>
+          </span>
         </span>
         <span class="compact-zone compact-detail" id="compact-event" data-tab="calendar" hidden>
           <span class="compact-event-time" id="compact-event-time"></span>
@@ -37,69 +60,83 @@
         <section class="panel calendar-panel" id="panel-calendar" role="tabpanel" aria-labelledby="tab-calendar">
           <div class="calendar-header">
             <button class="icon-button" id="previous-month" type="button" aria-label="Previous month">
-              <i class="icon icon-chevron-left" aria-hidden="true"></i>
+              <svg class="icon" aria-hidden="true"><use href="#icon-chevron-left"></use></svg>
             </button>
             <button class="calendar-month" id="calendar-month" type="button" aria-expanded="false" aria-controls="calendar-picker"></button>
             <button class="icon-button" id="next-month" type="button" aria-label="Next month">
-              <i class="icon icon-chevron-right" aria-hidden="true"></i>
+              <svg class="icon" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
             </button>
           </div>
-          <div class="calendar-weekdays" id="calendar-weekdays" aria-hidden="true"></div>
-          <div class="calendar-days" id="calendar-days" role="group" aria-labelledby="calendar-month"></div>
-          <div class="calendar-picker" id="calendar-picker" role="group" aria-label="Choose month" hidden></div>
+          <div class="calendar-body">
+            <div class="calendar-grid-view" id="calendar-grid-view" data-visible="true">
+              <div class="calendar-weekdays" id="calendar-weekdays" aria-hidden="true"></div>
+              <div class="calendar-days" id="calendar-days" role="group" aria-labelledby="calendar-month"></div>
+            </div>
+            <div class="calendar-picker" id="calendar-picker" role="group" aria-label="Choose month" data-visible="false" inert></div>
+          </div>
         </section>
 
         <section class="panel media-panel" id="panel-media" role="tabpanel" aria-labelledby="tab-media" hidden>
-          <div class="track" id="media-idle">
-            <span class="track-art"><i class="icon icon-music-2" aria-hidden="true"></i></span>
+          <div class="track" id="media-idle" data-visible="true">
+            <span class="track-art"><svg class="icon" aria-hidden="true"><use href="#icon-music-2"></use></svg></span>
             <div class="track-info">
               <h2>Nothing playing</h2>
               <p class="muted">Play music or video to control it here</p>
             </div>
           </div>
-          <div class="browser-player" id="browser-player" hidden>
+          <div class="browser-player" id="browser-player" data-visible="false" inert>
             <div class="track">
               <div class="track-meta">
                 <span class="track-art browser-art">
-                  <i class="icon icon-music-2" id="browser-art-icon" aria-hidden="true"></i>
-                  <img id="browser-artwork" alt="" hidden>
+                  <svg class="icon" id="browser-art-icon" aria-hidden="true"><use href="#icon-music-2"></use></svg>
+                  <img id="browser-artwork" alt="" data-visible="false">
                 </span>
                 <div class="track-info">
                   <h2 id="browser-title">Media playback</h2>
                   <p class="muted" id="browser-status"></p>
                 </div>
               </div>
-              <button class="media-source-switch" id="media-source-switch" type="button" hidden aria-label="Switch media source">
-                <i class="icon icon-layers" aria-hidden="true"></i>
+              <button class="media-source-switch" id="media-source-switch" type="button" data-visible="false" inert aria-label="Switch media source">
+                <svg class="icon" aria-hidden="true"><use href="#icon-layers"></use></svg>
                 <span id="media-source-count"></span>
               </button>
             </div>
-            <div class="media-wave" aria-hidden="true">
-              <span></span><span></span><span></span><span></span><span></span><span></span>
-              <span></span><span></span><span></span><span></span><span></span><span></span>
-              <span></span><span></span><span></span><span></span><span></span><span></span>
-              <span></span><span></span><span></span><span></span><span></span><span></span>
-              <span></span><span></span><span></span><span></span><span></span><span></span>
-            </div>
-            <div class="media-timeline" id="media-timeline" hidden>
-              <span id="media-elapsed" aria-hidden="true"></span>
-              <div class="media-scrub">
-                <div class="media-progress" id="media-progress" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100">
-                  <span></span>
-                </div>
-                <input type="range" class="media-seek" id="media-seek" min="0" max="1" step="any" value="0" aria-label="Seek playback" hidden>
+            <div class="media-wave-wrap">
+              <div class="media-wave" aria-hidden="true">
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+                <span></span><span></span><span></span><span></span><span></span><span></span>
+                <span></span><span></span><span></span><span></span><span></span><span></span>
               </div>
-              <span id="media-duration" aria-hidden="true"></span>
+            </div>
+            <div class="media-timeline-wrap" id="media-timeline-wrap" data-visible="false" inert>
+              <div class="media-timeline" id="media-timeline">
+                <span id="media-elapsed" aria-hidden="true"></span>
+                <div class="media-scrub">
+                  <div class="media-progress" id="media-progress" role="progressbar" aria-label="Playback progress" aria-valuemin="0" aria-valuemax="100">
+                    <span></span>
+                  </div>
+                  <input type="range" class="media-seek" id="media-seek" min="0" max="1" step="any" value="0" aria-label="Seek playback" hidden>
+                </div>
+                <span id="media-duration" aria-hidden="true"></span>
+              </div>
             </div>
             <div class="media-transport" role="group" aria-label="Track controls">
               <button class="icon-button" id="browser-previous" type="button" aria-label="Previous track" disabled>
-                <i class="icon icon-skip-back" aria-hidden="true"></i>
+                <svg class="icon" aria-hidden="true"><use href="#icon-skip-back"></use></svg>
               </button>
               <button class="icon-button primary-button media-play" id="browser-play" type="button" aria-label="Play media" disabled>
-                <i class="icon icon-play" aria-hidden="true"></i>
+                <svg class="toggle-glyph icon-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <path d="M8.2 5.4a1.15 1.15 0 0 1 1.74-.99l9.7 6.6a1.15 1.15 0 0 1 0 1.98l-9.7 6.6a1.15 1.15 0 0 1-1.74-.99V5.4z"/>
+                </svg>
+                <svg class="toggle-glyph icon-pause" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                  <rect x="6.5" y="4.5" width="3.8" height="15" rx="1.6"/>
+                  <rect x="13.7" y="4.5" width="3.8" height="15" rx="1.6"/>
+                </svg>
               </button>
               <button class="icon-button" id="browser-next" type="button" aria-label="Next track" disabled>
-                <i class="icon icon-skip-forward" aria-hidden="true"></i>
+                <svg class="icon" aria-hidden="true"><use href="#icon-skip-forward"></use></svg>
               </button>
             </div>
           </div>
@@ -111,20 +148,35 @@
               <button id="focus-mode" data-mode="focus" type="button" aria-pressed="true">Focus</button>
               <button id="break-mode" data-mode="break" type="button" aria-pressed="false">Break</button>
             </div>
-            <div class="focus-header-right">
-              <button class="session-pips" id="session-pips" type="button" aria-controls="focus-editor" aria-expanded="false"></button>
-              <button class="session-clear" id="session-clear" type="button" aria-label="Reset session counter" title="Reset session counter" disabled>Reset</button>
+            <div class="focus-header-right" id="focus-header-right" data-editing="false">
+              <div class="session-summary" id="session-summary">
+                <button class="session-pips" id="session-pips" type="button" aria-controls="session-stepper" aria-expanded="false"></button>
+                <button class="session-clear" id="session-clear" type="button" aria-label="Reset session counter" title="Reset session counter" disabled>Reset</button>
+              </div>
+              <div class="session-stepper" id="session-stepper" role="group" aria-label="Session target" tabindex="-1" data-visible="false" inert>
+                <button class="session-stepper-btn" id="session-dec" type="button" aria-label="Decrease session target">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-minus"></use></svg>
+                </button>
+                <span class="session-stepper-value" id="session-stepper-value" aria-live="polite" aria-atomic="true"></span>
+                <button class="session-stepper-btn" id="session-inc" type="button" aria-label="Increase session target">
+                  <svg class="icon" aria-hidden="true"><use href="#icon-plus"></use></svg>
+                </button>
+              </div>
             </div>
           </div>
 
+          <div class="focus-stage">
           <div class="focus-main" id="focus-main">
-            <button class="focus-countdown" id="edit-duration" type="button" aria-controls="focus-editor">
-              <span id="focus-time" role="timer">25:00</span>
-              <i class="icon icon-pencil" aria-hidden="true"></i>
-            </button>
+            <div class="focus-time-slot">
+              <button class="focus-countdown" id="edit-duration" type="button" data-visible="true">
+                <span id="focus-time" role="timer">25:00</span>
+                <svg class="icon" aria-hidden="true"><use href="#icon-pencil"></use></svg>
+              </button>
+              <input class="focus-countdown focus-time-input" id="focus-time-input" type="text" inputmode="numeric" maxlength="6" autocomplete="off" spellcheck="false" data-visible="false" inert>
+            </div>
             <div class="focus-controls">
               <button class="focus-reset" id="focus-reset" type="button" aria-label="Reset timer" title="Reset timer" data-hidden="true">
-                <i class="icon icon-rotate-ccw" aria-hidden="true"></i>
+                <svg class="icon" aria-hidden="true"><use href="#icon-rotate-ccw"></use></svg>
               </button>
               <button class="focus-toggle" id="focus-toggle" type="button" aria-label="Start focus">
                 <svg class="toggle-glyph icon-play" width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
@@ -137,37 +189,14 @@
               </button>
             </div>
             <div class="focus-subline">
-              <div class="focus-task muted" id="focus-task" hidden>
-                <i class="icon icon-pin" aria-hidden="true"></i>
+              <div class="focus-task muted" id="focus-task" data-visible="false">
+                <svg class="icon" aria-hidden="true"><use href="#icon-pin"></use></svg>
                 <span></span>
               </div>
-              <span class="muted focus-status" id="focus-status" role="status" hidden></span>
+              <span class="muted focus-status" id="focus-status" role="status" data-visible="false"></span>
             </div>
           </div>
-
-          <form class="focus-main" id="focus-editor" hidden>
-            <div class="focus-stepper">
-              <button class="icon-button" id="focus-dec" type="button" aria-label="Decrease value">
-                <i class="icon icon-minus" aria-hidden="true"></i>
-              </button>
-              <label>
-                <input id="focus-value" type="number" inputmode="numeric" min="1" step="1" required aria-describedby="focus-hint">
-                <span id="focus-unit"></span>
-              </label>
-              <button class="icon-button" id="focus-inc" type="button" aria-label="Increase value">
-                <i class="icon icon-plus" aria-hidden="true"></i>
-              </button>
-            </div>
-            <div class="focus-controls">
-              <button class="focus-reset" id="focus-cancel" type="button" aria-label="Cancel edit" title="Cancel">
-                <i class="icon icon-x" aria-hidden="true"></i>
-              </button>
-              <button class="focus-toggle" id="focus-save" type="submit" aria-label="Save" title="Save">
-                <i class="icon icon-check" aria-hidden="true"></i>
-              </button>
-            </div>
-            <p class="focus-subline muted" id="focus-hint" role="status"></p>
-          </form>
+          </div>
 
           <div class="focus-progress-track" aria-hidden="true">
             <div class="focus-progress-fill" id="focus-progress-fill"></div>
@@ -180,18 +209,22 @@
               <button id="todo-open-tab" type="button" role="tab" aria-selected="true" aria-controls="todo-entries">In progress</button>
               <button id="todo-done-tab" type="button" role="tab" aria-selected="false" aria-controls="todo-entries" tabindex="-1">Done</button>
             </div>
-            <p class="muted" id="todo-count" role="status"></p>
-            <button id="todo-undo" type="button" hidden>Undo</button>
+            <div class="todo-meta">
+              <p class="muted" id="todo-count" role="status" data-visible="true"></p>
+              <button id="todo-undo" type="button" data-visible="false" inert>Undo</button>
+            </div>
           </div>
-          <form class="todo-form" id="todo-form">
-            <label class="visually-hidden" for="todo-input">New task</label>
-            <input id="todo-input" type="text" placeholder="Add a task" maxlength="180" required autocomplete="off">
-            <button class="icon-button primary-button" type="submit" aria-label="Add task" disabled>
-              <i class="icon icon-plus" aria-hidden="true"></i>
-            </button>
-          </form>
+          <div class="todo-form-wrap" id="todo-form-wrap" data-visible="true">
+            <form class="todo-form" id="todo-form">
+              <label class="visually-hidden" for="todo-input">New task</label>
+              <input id="todo-input" type="text" placeholder="Add a task" maxlength="180" required autocomplete="off">
+              <button class="icon-button primary-button" type="submit" aria-label="Add task" disabled>
+                <svg class="icon" aria-hidden="true"><use href="#icon-plus"></use></svg>
+              </button>
+            </form>
+          </div>
           <div class="todo-scroll" id="todo-entries" role="tabpanel" aria-labelledby="todo-open-tab" tabindex="0">
-            <p class="todo-empty muted" id="todo-empty">No tasks yet</p>
+            <p class="todo-empty muted" id="todo-empty" data-visible="true">No tasks yet</p>
             <ul class="todo-list" id="todo-list" aria-label="Tasks"></ul>
           </div>
         </section>
@@ -199,24 +232,24 @@
 
       <nav class="tabs" role="tablist" aria-label="Island tools">
         <button id="tab-calendar" type="button" role="tab" aria-label="Calendar" aria-controls="panel-calendar" aria-selected="true">
-          <i class="icon icon-calendar-days" aria-hidden="true"></i>
+          <svg class="icon" aria-hidden="true"><use href="#icon-calendar-days"></use></svg>
         </button>
         <button id="tab-media" type="button" role="tab" aria-label="Media" aria-controls="panel-media" aria-selected="false" tabindex="-1">
-          <i class="icon icon-music-2" aria-hidden="true"></i>
+          <svg class="icon" aria-hidden="true"><use href="#icon-music-2"></use></svg>
         </button>
         <button id="tab-focus" type="button" role="tab" aria-label="Focus" aria-controls="panel-focus" aria-selected="false" tabindex="-1">
-          <i class="icon icon-timer" aria-hidden="true"></i>
+          <svg class="icon" aria-hidden="true"><use href="#icon-timer"></use></svg>
         </button>
         <button id="tab-todo" type="button" role="tab" aria-label="Tasks" aria-controls="panel-todo" aria-selected="false" tabindex="-1">
-          <i class="icon icon-list-todo" aria-hidden="true"></i>
+          <svg class="icon" aria-hidden="true"><use href="#icon-list-todo"></use></svg>
         </button>
       </nav>
-      <div class="calendar-overlay" id="calendar-overlay" hidden>
+      <div class="calendar-overlay" id="calendar-overlay" data-open="false" inert>
         <section class="calendar-popup" id="calendar-popup" role="dialog" aria-modal="true" aria-labelledby="calendar-date">
           <div class="calendar-popup-header">
             <h2 id="calendar-date"></h2>
             <button class="icon-button" id="close-events" type="button" aria-label="Close events">
-              <i class="icon icon-x" aria-hidden="true"></i>
+              <svg class="icon" aria-hidden="true"><use href="#icon-x"></use></svg>
             </button>
           </div>
           <form class="todo-form" id="event-form">
@@ -227,30 +260,25 @@
               <input id="event-input" type="text" placeholder="Add an event" maxlength="180" required autocomplete="off">
             </div>
             <button class="icon-button primary-button" id="add-event" type="submit" aria-label="Add event" disabled>
-              <i class="icon icon-plus" aria-hidden="true"></i>
+              <svg class="icon" aria-hidden="true"><use href="#icon-plus"></use></svg>
             </button>
           </form>
-          <div class="todo-scroll" id="event-scroll" tabindex="0" role="region" aria-label="Events for selected date" hidden>
-            <ul class="todo-list event-list" id="event-list"></ul>
+          <div class="event-scroll-wrap" id="event-scroll-wrap" data-visible="false" inert>
+            <div class="todo-scroll" id="event-scroll" tabindex="0" role="region" aria-label="Events for selected date">
+              <ul class="todo-list event-list" id="event-list"></ul>
+            </div>
           </div>
         </section>
       </div>
     </div>
   </main>
-  <div class="rim-light" id="rim-light" aria-hidden="true"></div>
+  <div class="rim-light" id="rim-light" aria-hidden="true"><span class="rim-light-spot" id="rim-light-spot"></span></div>
   <div class="pill-timer" id="pill-timer" data-state="idle" data-mode="focus" aria-hidden="true">
     <svg class="pill-timer-svg" id="pill-timer-svg" overflow="visible" aria-hidden="true">
-      <defs>
-        <mask id="pill-timer-break-mask" maskUnits="userSpaceOnUse">
-          <path class="pill-timer-mask-arc" id="pill-timer-mask-arc" pathLength="10000"></path>
-        </mask>
-      </defs>
-      <path class="pill-timer-track" id="pill-timer-track"></path>
       <path class="pill-timer-progress" id="pill-timer-progress" pathLength="10000"></path>
-      <path class="pill-timer-break-progress" id="pill-timer-break-progress" mask="url(#pill-timer-break-mask)"></path>
     </svg>
   </div>
-  <button class="compact-orb compact-now-playing" id="compact-browser" type="button" data-tab="media" data-playing="false" aria-label="Open media controls" hidden>
+  <button class="compact-orb compact-now-playing" id="compact-browser" type="button" data-tab="media" data-playing="false" data-visible="false" inert aria-label="Open media controls">
     <span class="media-wave mini-wave" aria-hidden="true"><span></span><span></span><span></span><span></span></span>
   </button>
   <aside class="monthly-window" id="monthly-window" aria-labelledby="monthly-heading" inert>
@@ -263,11 +291,13 @@
         <ul class="monthly-list" id="monthly-list"></ul>
         <div class="monthly-archive" id="monthly-archive" hidden>
           <button class="monthly-archive-toggle" id="monthly-archive-toggle" type="button" aria-expanded="false" aria-controls="monthly-archived-list">
-            <i class="icon icon-chevron-right" aria-hidden="true"></i>
+            <svg class="icon" aria-hidden="true"><use href="#icon-chevron-right"></use></svg>
             <span>Archived</span>
             <span class="monthly-archive-count" id="monthly-archive-count"></span>
           </button>
-          <ul class="monthly-list monthly-archived-list" id="monthly-archived-list" hidden></ul>
+          <div class="monthly-archive-body" id="monthly-archive-body" data-open="false" inert>
+            <ul class="monthly-list monthly-archived-list" id="monthly-archived-list"></ul>
+          </div>
         </div>
       </div>
     </div>

@@ -1,10 +1,26 @@
 'use strict';
 
 const byId = (id) => document.getElementById(id);
+const SVG_NS = 'http://www.w3.org/2000/svg';
+function createIcon(name) {
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('class', 'icon');
+  svg.setAttribute('aria-hidden', 'true');
+  const use = document.createElementNS(SVG_NS, 'use');
+  use.setAttribute('href', `#icon-${name}`);
+  svg.append(use);
+  return svg;
+}
+function setIcon(el, name) {
+  const href = `#icon-${name}`;
+  const use = el?.firstElementChild;
+  if (use && use.getAttribute('href') !== href) use.setAttribute('href', href);
+}
 const island = document.querySelector('.island');
 const hoverZone = document.querySelector('.hover-zone');
 const rimLight = byId('rim-light');
-const completionWave = byId('completion-wave');
+const rimSpot = byId('rim-light-spot');
+let completionWave = byId('completion-wave');
 const compact = document.querySelector('.compact');
 const expandedView = byId('expanded');
 const expandButton = byId('expand');
@@ -15,9 +31,20 @@ const calendarOverlay = byId('calendar-overlay');
 const monthlyWindow = byId('monthly-window');
 const tabs = [...document.querySelectorAll('.tabs [role="tab"]')];
 const desktopWindow = window.islandWindow;
+const isWindows = /Windows/i.test(navigator.userAgent);
 const reducedMotion = matchMedia('(prefers-reduced-motion: reduce)');
+const EASE_OUT = 'cubic-bezier(0.22, 1, 0.36, 1)';
+const EASE_MORPH = 'cubic-bezier(0.16, 1, 0.3, 1)';
+const EASE_EXIT = 'cubic-bezier(0.4, 0, 1, 1)';
+const islandStyles = getComputedStyle(document.documentElement);
+const baseIslandHeight = parseFloat(islandStyles.getPropertyValue('--expanded-height')) || 236;
+const maxTodoHeight = parseFloat(islandStyles.getPropertyValue('--todo-max-height')) || 295;
+const footerHeight = parseFloat(islandStyles.getPropertyValue('--footer-height')) || 47;
+let todoHeight = baseIslandHeight;
 let openTimeout;
 let leaveTimeout;
+let collapsingTimeout;
+let orbWaveIdleTimeout;
 let wantsExpanded = false;
 let pointerInside = false;
 let pinned = false;
@@ -25,6 +52,9 @@ let suppressHover = false;
 let browserMedia = null;
 let compactWidth;
 let compactHeight;
+let customOffsetX = 0;
+let lastTabIndex = 0;
+let eventPopupOpen = false;
 let islandVisible = !desktopWindow.onVisibilityChange;
 let hideAckTimeout;
 let showFallbackTimeout;
@@ -37,19 +67,23 @@ let lastCompactLabel = '';
 let compactTimerLabel = '';
 let pillTimerState = 'idle';
 let draggingIsland = false;
+let dragMoveFrame;
 let suppressClickUntil = 0;
 let dragCandidate = null;
+let compactTimeFlip;
 
 function measureCompactWidth() {
   const width = compact.offsetWidth + 2;
   const height = compact.offsetHeight + 2;
-  if (width === compactWidth && height === compactHeight) return;
+  if (width === compactWidth && height === compactHeight) return false;
   compactWidth = width;
   compactHeight = height;
   hoverZone.style.setProperty('--compact-width', `${width}px`);
   hoverZone.style.setProperty('--compact-height', `${height}px`);
+  if (pillTimerState !== 'idle') syncPillTimerGeometry(width, height);
   if (!desktopWindow.fixedBounds && !wantsExpanded) fitCompactWindow();
   sendPointerRegion();
+  return true;
 }
 
 async function fitCompactWindow() {
@@ -58,22 +92,37 @@ async function fitCompactWindow() {
   if (!wantsExpanded && width === compactWidth) desktopWindow.setExpanded(false, width + 16);
 }
 
+let panelEnterMotion;
+
 function selectTab(selectedTab, focus = false) {
   const changed = selectedTab.getAttribute('aria-selected') !== 'true';
+  const nextIndex = tabs.indexOf(selectedTab);
+  const direction = nextIndex >= lastTabIndex ? 1 : -1;
+  lastTabIndex = nextIndex;
   for (const tab of tabs) {
     const selected = tab === selectedTab;
     tab.setAttribute('aria-selected', selected);
     tab.tabIndex = selected ? 0 : -1;
     byId(tab.getAttribute('aria-controls')).hidden = !selected;
   }
-  island.dataset.panel = selectedTab.getAttribute('aria-controls');
-  selectedTab.parentElement.style.setProperty('--selected', tabs.indexOf(selectedTab));
-  if (changed && island.dataset.panel === 'panel-todo') updateTodoHeight();
+  const panelId = selectedTab.getAttribute('aria-controls');
+  island.dataset.panel = panelId;
+  selectedTab.parentElement.style.setProperty('--selected', nextIndex);
+  if (changed && panelId === 'panel-todo') updateTodoHeight();
   if (changed) {
+    closeTimeEditor();
     closeFocusEditor();
     if (monthPickerOpen) setMonthPickerOpen(false);
     updateBrowserProgress();
     updateTimer();
+    if (wantsExpanded && islandVisible && !reducedMotion.matches) {
+      const activePanel = byId(panelId);
+      panelEnterMotion?.cancel();
+      panelEnterMotion = activePanel?.animate([
+        { opacity: 0, transform: `translate3d(${direction * 6}px, 0, 0)` },
+        { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+      ], { duration: 150, easing: EASE_OUT });
+    }
   }
   syncMediaPanelOpen();
   updateMonthlyVisibility();
@@ -108,14 +157,32 @@ document.querySelector('.tabs').addEventListener('keydown', (event) => {
 function showExpandedView(expanded, restoreCompactFocus = false) {
   const active = document.activeElement;
   const focusedInside = active && (expandedView.contains(active) || monthlyWindow.contains(active));
+  clearTimeout(collapsingTimeout);
+  clearTimeout(orbWaveIdleTimeout);
+  if (!expanded) {
+    island.dataset.collapsing = 'true';
+    collapsingTimeout = setTimeout(() => {
+      delete island.dataset.collapsing;
+    }, 190);
+    if (compactBrowser.dataset.visible === 'true') {
+      compactBrowser.dataset.waveActive = 'true';
+    }
+  } else {
+    delete island.dataset.collapsing;
+    orbWaveIdleTimeout = setTimeout(() => {
+      if (wantsExpanded) compactBrowser.dataset.waveActive = 'false';
+    }, 80);
+  }
   island.dataset.expanded = String(expanded);
   compact.inert = expanded;
-  compactBrowser.inert = expanded;
+  compactBrowser.inert = expanded || compactBrowser.dataset.visible !== 'true';
   expandedView.inert = !expanded;
   expandButton.setAttribute('aria-expanded', expanded);
   updateBrowserProgress();
   syncMediaPanelOpen();
   if (!expanded) {
+    updateRimLight(null);
+    closeTimeEditor();
     closeFocusEditor();
     if (monthPickerOpen) setMonthPickerOpen(false);
     updateReminder(new Date());
@@ -144,11 +211,11 @@ function collapseIsland(manual = false) {
 
 function tabAtPointer(x) {
   if (!Number.isFinite(x)) return;
-  if (!compactBrowser.hidden) {
+  if (compactBrowser.dataset.visible === 'true') {
     const orbRect = compactBrowser.getBoundingClientRect();
     if (x >= orbRect.left - 3.5 && x <= orbRect.right + 3.5) return byId('tab-media');
   }
-  const segments = [...expandButton.children].filter((item) => !item.hidden);
+  const segments = [...expandButton.children].filter((item) => !item.hidden && !item.classList.contains('compact-ghost'));
   const segment = segments.find((item) => x < item.getBoundingClientRect().right) ?? segments.at(-1);
   if (segment === compactEvent) showMonth(keyDate(compactEvent.dataset.date));
   return byId(`tab-${segment.dataset.tab}`);
@@ -175,8 +242,8 @@ function scheduleCollapse() {
 }
 
 function isEditing() {
-  return draggingIsland || !calendarOverlay.hidden || (document.hasFocus()
-    && document.activeElement.matches('#todo-input, #event-input, .inline-edit, #focus-editor *'));
+  return draggingIsland || eventPopupOpen || (document.hasFocus()
+    && document.activeElement?.matches('#todo-input, #event-input, .inline-edit, #focus-time-input, #session-stepper, #session-stepper *'));
 }
 
 function updatePointerInside(inside, x) {
@@ -196,23 +263,53 @@ function updatePointerInside(inside, x) {
   }
 }
 
-function surfaceBounds(element, radius) {
-  let x = 0;
-  let y = 0;
-  for (let node = element; node; node = node.offsetParent) {
-    x += node.offsetLeft;
-    y += node.offsetTop;
-  }
-  return { x, y, width: element.offsetWidth, height: element.offsetHeight, radius };
+function targetCalendarHeight() {
+  const rows = Number(hoverZone.style.getPropertyValue('--calendar-rows')) || 5;
+  return Math.max(baseIslandHeight, 2 + 20 + 30 + 16 + 8 + rows * 28 + footerHeight);
 }
 
 function flushPointerRegion() {
   pointerRegionFrame = undefined;
   if (!desktopWindow.fixedBounds || !desktopWindow.setPointerRegion) return;
-  const main = surfaceBounds(island, wantsExpanded ? 23 : 17);
-  const companion = wantsExpanded
-    ? (monthlyWindow.hasAttribute('data-visible') ? surfaceBounds(monthlyWindow, 23) : undefined)
-    : (!compactBrowser.hidden ? surfaceBounds(compactBrowser, 17) : undefined);
+  const align = document.body.dataset.align || 'center';
+  const bodyWidth = document.body.clientWidth || window.innerWidth;
+  const targetWidth = wantsExpanded ? 360 : (compactWidth || island.offsetWidth || 72);
+  const targetHeight = wantsExpanded
+    ? (island.dataset.panel === 'panel-calendar'
+      ? targetCalendarHeight()
+      : island.dataset.panel === 'panel-todo'
+        ? todoHeight
+        : baseIslandHeight)
+    : (compactHeight || island.offsetHeight || 34);
+  const mainX = align === 'left'
+    ? 12 + customOffsetX
+    : align === 'right'
+      ? bodyWidth - 12 - targetWidth + customOffsetX
+      : (bodyWidth - targetWidth) / 2 + customOffsetX;
+  const mainY = hoverZone.offsetTop;
+  const main = { x: mainX, y: mainY, width: targetWidth, height: targetHeight, radius: wantsExpanded ? 23 : 17 };
+  let companion;
+  if (wantsExpanded) {
+    if (monthlyWindow.hasAttribute('data-visible')) {
+      const compSide = align === 'right' || document.body.dataset.companion === 'left' ? 'left' : 'right';
+      companion = {
+        x: compSide === 'left' ? mainX - 228 : mainX + 372,
+        y: mainY,
+        width: 216,
+        height: monthlyWindow.offsetHeight || Math.min(targetHeight, targetCalendarHeight()),
+        radius: 23,
+      };
+    }
+  } else if (compactBrowser.dataset.visible === 'true') {
+    const orbSize = targetHeight;
+    companion = {
+      x: align === 'right' ? mainX - orbSize - 7 : mainX + targetWidth + 7,
+      y: mainY,
+      width: orbSize,
+      height: orbSize,
+      radius: 17,
+    };
+  }
   const sig = `${Math.round(main.x)},${Math.round(main.y)},${Math.round(main.width)},${Math.round(main.height)},${main.radius},${wantsExpanded ? 1 : 0}|${companion ? `${Math.round(companion.x)},${Math.round(companion.y)},${Math.round(companion.width)},${Math.round(companion.height)}` : ''}`;
   if (sig === lastPointerSignature) return;
   lastPointerSignature = sig;
@@ -227,7 +324,7 @@ function sendPointerRegion() {
 }
 
 function onVisibilitySettled(event) {
-  if (event.target === hoverZone && event.propertyName === 'transform' && islandVisible) {
+  if (event.target === hoverZone && (event.propertyName === 'transform' || event.propertyName === 'opacity') && islandVisible) {
     hoverZone.removeEventListener('transitionend', onVisibilitySettled);
     lastPointerSignature = '';
     sendPointerRegion();
@@ -261,9 +358,9 @@ function setIslandVisibility(visible) {
       sendPointerRegion();
       updateBrowserProgress();
     };
-    requestAnimationFrame(reveal);
-    // Guarantee reveal even if Chromium delays rAF right after showInactive().
-    showFallbackTimeout = setTimeout(reveal, 50);
+    // Double-rAF ensures Chromium commits the hidden frame after showInactive().
+    requestAnimationFrame(() => requestAnimationFrame(reveal));
+    showFallbackTimeout = setTimeout(reveal, 60);
   } else {
     hoverZone.removeEventListener('transitionend', onVisibilitySettled);
     updateRimLight(null);
@@ -290,7 +387,7 @@ function setIslandVisibility(visible) {
         if (event.target === hoverZone && event.propertyName === 'transform') finish();
       };
       hoverZone.addEventListener('transitionend', hideTransitionHandler);
-      hideAckTimeout = setTimeout(finish, 165);
+      hideAckTimeout = setTimeout(finish, 155);
     }
   }
 }
@@ -301,41 +398,75 @@ if (desktopWindow.onVisibilityChange) {
   hoverZone.dataset.visibility = 'visible';
 }
 
+const clockFormats = {
+  '12h': new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit', hour12: true }),
+  '24h': new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }),
+};
+let clockFormatMode = '12h';
+
+function formatClockTime(date) {
+  return (clockFormats[clockFormatMode] ?? clockFormats['12h']).format(date);
+}
+
 desktopWindow.onLayoutChange?.((layout) => {
   if (!layout) return;
   document.body.dataset.align = layout.align || 'center';
   document.body.dataset.companion = layout.companion || 'right';
+  document.body.dataset.gliding = String(Boolean(layout.gliding));
   if (Number.isFinite(layout.topOffset)) {
     document.body.style.setProperty('--top-offset', `${layout.topOffset}px`);
   }
-  hoverZone.style.setProperty('--custom-offset-x', `${layout.offsetX || 0}px`);
+  if ((layout.clockFormat === '12h' || layout.clockFormat === '24h') && layout.clockFormat !== clockFormatMode) {
+    clockFormatMode = layout.clockFormat;
+    updateClock();
+  }
+  customOffsetX = layout.offsetX || 0;
+  hoverZone.style.setProperty('--custom-offset-x', `${customOffsetX}px`);
   lastPointerSignature = '';
   sendPointerRegion();
 });
 
 let snapMotion;
+let orbSnapMotion;
 
 desktopWindow.onSnapped?.((edge) => {
   if (edge === 'center-engage') {
     island.setAttribute('data-center-magnet', '');
     if (reducedMotion.matches) return;
     snapMotion?.cancel();
-    snapMotion = island.animate([
-      { scale: 1, translate: '0 0', borderColor: '#282828', boxShadow: '0 4px 9px #0008' },
-      { scale: 1.05, translate: '0 1.5px', borderColor: '#e5e5e5', boxShadow: '0 6px 24px #ffffff38, 0 0 0 1.5px #ffffff60', offset: 0.3 },
-      { scale: 0.985, translate: '0 -0.5px', borderColor: '#b0b0b0', boxShadow: '0 4px 18px #ffffff26, 0 0 0 1px #ffffff40', offset: 0.65 },
-      { scale: 1, translate: '0 0', borderColor: '#9a9a9a', boxShadow: '0 4px 18px #ffffff24, 0 0 0 1px #ffffff38' },
-    ], { duration: 320, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    orbSnapMotion?.cancel();
+    const frames = [
+      { scale: 1, translate: '0 0' },
+      { scale: 1.032, translate: '0 1px', offset: 0.35 },
+      { scale: 0.992, translate: '0 -0.3px', offset: 0.72 },
+      { scale: 1, translate: '0 0' },
+    ];
+    const timing = { duration: 200, easing: EASE_OUT };
+    snapMotion = island.animate(frames, timing);
+    if (!wantsExpanded && compactBrowser.dataset.visible === 'true') {
+      orbSnapMotion = compactBrowser.animate([
+        { scale: 1 },
+        { scale: 1.032, offset: 0.35 },
+        { scale: 0.992, offset: 0.72 },
+        { scale: 1 },
+      ], timing);
+    }
   } else if (edge === 'center-release-left' || edge === 'center-release-right') {
     island.removeAttribute('data-center-magnet');
     if (reducedMotion.matches) return;
     const kick = edge === 'center-release-right' ? 3 : -3;
     snapMotion?.cancel();
-    snapMotion = island.animate([
+    orbSnapMotion?.cancel();
+    const frames = [
       { transform: 'translate3d(0, 0, 0) scale(1, 1)' },
-      { transform: `translate3d(${kick}px, 0, 0) scale(1.022, 0.988)`, offset: 0.35 },
+      { transform: `translate3d(${kick}px, 0, 0) scale(1.018, 0.99)`, offset: 0.35 },
       { transform: 'translate3d(0, 0, 0) scale(1, 1)' },
-    ], { duration: 200, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' });
+    ];
+    const timing = { duration: 170, easing: EASE_OUT };
+    snapMotion = island.animate(frames, timing);
+    if (!wantsExpanded && compactBrowser.dataset.visible === 'true') {
+      orbSnapMotion = compactBrowser.animate(frames, timing);
+    }
   }
 });
 
@@ -343,7 +474,7 @@ island.addEventListener('pointerdown', (event) => {
   if (event.button !== 0 || !desktopWindow.startDrag) return;
   const onCompact = Boolean(event.target.closest('.compact-open'));
   const onInteractive = Boolean(event.target.closest(
-    'button, input, textarea, [tabindex="0"], a, label, .media-scrub, .editable, .monthly-title, .ring-stage',
+    'button, input, textarea, [tabindex="0"], a, label, .media-scrub, .editable, .monthly-title, .ring-stage, .session-stepper',
   ));
   if (!onCompact && onInteractive) return;
   dragCandidate = {
@@ -366,7 +497,12 @@ window.addEventListener('pointermove', (event) => {
     try { island.setPointerCapture(event.pointerId); } catch {}
     desktopWindow.startDrag();
   }
-  desktopWindow.moveDrag?.();
+  if (dragMoveFrame === undefined) {
+    dragMoveFrame = requestAnimationFrame(() => {
+      dragMoveFrame = undefined;
+      if (draggingIsland) desktopWindow.moveDrag?.();
+    });
+  }
 });
 
 function finishIslandDrag(event) {
@@ -375,9 +511,12 @@ function finishIslandDrag(event) {
   const { pointerId } = dragCandidate;
   dragCandidate = null;
   if (!wasDragging) return;
+  if (dragMoveFrame !== undefined) {
+    cancelAnimationFrame(dragMoveFrame);
+    dragMoveFrame = undefined;
+  }
   suppressClickUntil = Date.now() + 180;
   draggingIsland = false;
-  snapMotion?.cancel();
   island.removeAttribute('data-dragging');
   island.removeAttribute('data-center-magnet');
   try { island.releasePointerCapture(pointerId); } catch {}
@@ -388,10 +527,36 @@ function finishIslandDrag(event) {
 
 window.addEventListener('pointerup', finishIslandDrag);
 window.addEventListener('pointercancel', finishIslandDrag);
+island.addEventListener('lostpointercapture', finishIslandDrag);
+
+const RIM_LIGHT_RADIUS = 80;
+let pendingRimPoint = null;
+let rimRafId;
 
 function updateRimLight(point) {
-  if (point) rimLight.style.setProperty('--rim-position', `${point.x}px ${point.y}px`);
-  rimLight.toggleAttribute('data-active', Boolean(point));
+  if (!point || !islandVisible || !wantsExpanded) {
+    pendingRimPoint = null;
+    if (rimRafId !== undefined) {
+      cancelAnimationFrame(rimRafId);
+      rimRafId = undefined;
+    }
+    rimLight.removeAttribute('data-active');
+    return;
+  }
+  pendingRimPoint = point;
+  if (rimRafId === undefined) {
+    rimRafId = requestAnimationFrame(() => {
+      rimRafId = undefined;
+      const next = pendingRimPoint;
+      pendingRimPoint = null;
+      if (next && islandVisible && wantsExpanded) {
+        if (rimSpot) rimSpot.style.transform = `translate3d(${next.x - RIM_LIGHT_RADIUS}px, ${next.y - RIM_LIGHT_RADIUS}px, 0)`;
+        rimLight.setAttribute('data-active', '');
+      } else {
+        rimLight.removeAttribute('data-active');
+      }
+    });
+  }
 }
 
 if (desktopWindow.fixedBounds && desktopWindow.onRimPosition) {
@@ -407,9 +572,22 @@ if (desktopWindow.fixedBounds && desktopWindow.onRimPosition) {
 
 if (desktopWindow.fixedBounds && desktopWindow.onPointerZone) {
   desktopWindow.onPointerZone(updatePointerInside);
-  const regionObserver = new ResizeObserver(sendPointerRegion);
-  regionObserver.observe(island);
-  regionObserver.observe(monthlyWindow);
+  monthlyWindow.addEventListener('transitionend', (event) => {
+    if (event.target === monthlyWindow && event.propertyName === 'max-height') {
+      sendPointerRegion();
+    }
+  });
+  island.addEventListener('transitionend', (event) => {
+    if (event.target === island && (event.propertyName === 'width' || event.propertyName === 'height')) {
+      sendPointerRegion();
+    }
+  });
+  document.body.addEventListener('transitionend', (event) => {
+    if (event.target === document.body && event.propertyName === 'padding-top') {
+      lastPointerSignature = '';
+      sendPointerRegion();
+    }
+  });
 } else {
   hoverZone.addEventListener('pointerenter', (event) => {
     if (event.pointerType !== 'touch') updatePointerInside(true, event.clientX);
@@ -421,6 +599,7 @@ island.addEventListener('focusout', () => {
   if (!pointerInside && wantsExpanded) scheduleCollapse();
 });
 window.addEventListener('blur', () => {
+  finishIslandDrag();
   pinned = false;
   if (!pointerInside && wantsExpanded) scheduleCollapse();
 });
@@ -438,20 +617,22 @@ expandButton.addEventListener('click', (event) => {
 });
 document.addEventListener('keydown', (event) => {
   if (event.key !== 'Escape' || event.repeat || event.isComposing) return;
-  if (!calendarOverlay.hidden) {
+  if (eventPopupOpen) {
     event.preventDefault();
     closeEventPopup();
   } else if (monthPickerOpen) {
     event.preventDefault();
     setMonthPickerOpen(false);
     calendarMonthButton.focus({ preventScroll: true });
-  } else if (!focusEditor.hidden) {
+  } else if (timeEditing) {
     event.preventDefault();
-    closeFocusEditor(true);
+    closeTimeEditor({ commit: false, restoreFocus: true });
+  } else if (stepperOpen) {
+    event.preventDefault();
+    closeFocusEditor({ commit: false, restoreFocus: true });
   } else collapseIsland(true);
 });
 
-const clockFormat = new Intl.DateTimeFormat(undefined, { hour: 'numeric', minute: '2-digit' });
 const compactTime = byId('compact-time');
 const compactTimeText = byId('compact-time-text');
 const compactTimeDot = byId('compact-time-dot');
@@ -459,7 +640,7 @@ const compactTimeDot = byId('compact-time-dot');
 function updateClock() {
   clearTimeout(clockTimeout);
   const now = new Date();
-  const time = clockFormat.format(now);
+  const time = formatClockTime(now);
   if (compactTimeText.textContent !== time) {
     compactTimeText.textContent = time;
     updateCompactDetails();
@@ -485,12 +666,14 @@ function durationText(seconds) {
 }
 
 const mediaIdle = byId('media-idle');
+const mediaTimelineWrap = byId('media-timeline-wrap');
 const mediaTimeline = byId('media-timeline');
 const mediaElapsed = byId('media-elapsed');
 const mediaDuration = byId('media-duration');
 const mediaProgress = byId('media-progress');
 const mediaSeek = byId('media-seek');
 const browserPlayer = byId('browser-player');
+const mediaWaveEl = browserPlayer.querySelector('.media-wave');
 const trackMeta = browserPlayer.querySelector('.track-meta');
 const browserTitle = byId('browser-title');
 const browserStatus = byId('browser-status');
@@ -502,6 +685,7 @@ const browserPlay = byId('browser-play');
 const browserPrevious = byId('browser-previous');
 const browserNext = byId('browser-next');
 const compactBrowser = byId('compact-browser');
+const miniWaveEl = compactBrowser.querySelector('.mini-wave');
 const compactBrowserTitleWrap = byId('compact-browser-title-wrap');
 const compactBrowserTitle = byId('compact-browser-title');
 const waveBars = [...browserPlayer.querySelectorAll('.media-wave span')];
@@ -513,8 +697,10 @@ compactBrowser.addEventListener('click', (event) => {
 });
 let pendingPlayback;
 let playbackTimeout;
-let iconMotion;
 let waveReset = [];
+let waveBloom;
+let trackMetaMotion;
+let previousTrackMotion;
 let mediaClock;
 let mediaFrame;
 let mediaTick;
@@ -533,14 +719,51 @@ function syncMediaPanelOpen() {
   desktopWindow.setMediaPanelOpen?.(open);
 }
 
-function updateCompactDetails() {
+let lastCompactState = {
+  dot: false,
+  event: false,
+  tasks: false,
+  mediaTitle: false,
+};
+
+function captureCompactGhost(element) {
+  if (!element || element.hidden || element.offsetWidth <= 0) return null;
+  return { element, left: element.offsetLeft, width: element.offsetWidth };
+}
+
+function mountCompactGhost(snapshot) {
+  if (!snapshot) return;
+  const ghost = snapshot.element.cloneNode(true);
+  ghost.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
+  ghost.removeAttribute('id');
+  ghost.classList.add('compact-ghost');
+  ghost.setAttribute('aria-hidden', 'true');
+  ghost.style.left = `${snapshot.left}px`;
+  ghost.style.width = `${snapshot.width}px`;
+  expandButton.append(ghost);
+  ghost.animate([
+    { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    { opacity: 0, transform: 'translate3d(-4px, 0, 0)' },
+  ], { duration: 95, easing: EASE_EXIT }).onfinish = () => ghost.remove();
+}
+
+function spawnCompactGhost(element) {
+  mountCompactGhost(captureCompactGhost(element));
+}
+
+function setCompactSegmentVisible(element, visible) {
+  if (!element || element.hidden === !visible) return;
+  if (!visible && !wantsExpanded && islandVisible && !reducedMotion.matches) {
+    spawnCompactGhost(element);
+  }
+  element.hidden = !visible;
+}
+
+function updateCompactAriaLabel() {
   const hasMedia = Boolean(browserMedia);
-  const orbChanged = compactBrowser.hidden !== !hasMedia;
-  compactBrowser.hidden = !hasMedia;
-  const hasOtherDetail = !compactTasks.hidden || !compactEvent.hidden;
-  compactBrowserTitleWrap.hidden = !hasMedia || hasOtherDetail;
-  expandButton.dataset.idle = String(!hasOtherDetail && compactBrowserTitleWrap.hidden);
-  const visibleStatus = [...expandButton.children, compactBrowser].filter((item) => item && !item.hidden)
+  const visibleStatus = [...expandButton.children]
+    .filter((item) => item && !item.hidden && !item.classList.contains('compact-ghost'))
+    .concat(hasMedia ? [compactBrowser] : [])
     .map((item) => (item.dataset.label || item.textContent).trim()).filter(Boolean);
   if (compactTimerLabel) visibleStatus.push(compactTimerLabel);
   const label = ['Expand Island', ...visibleStatus].join('. ');
@@ -548,7 +771,87 @@ function updateCompactDetails() {
     lastCompactLabel = label;
     expandButton.setAttribute('aria-label', label);
   }
-  if (orbChanged) sendPointerRegion();
+}
+
+function updateCompactDetails() {
+  const canAnimate = !wantsExpanded && islandVisible && !reducedMotion.matches && Boolean(compactWidth);
+  const prevVisualWidth = canAnimate ? island.getBoundingClientRect().width : 0;
+
+  const hasMedia = Boolean(browserMedia);
+  const orbWasVisible = compactBrowser.dataset.visible === 'true';
+  const orbChanged = orbWasVisible !== hasMedia;
+
+  const nextDot = !compactTimeDot.hidden;
+  const nextEvent = !compactEvent.hidden;
+  const nextTasks = !compactTasks.hidden;
+  const hasOtherDetail = nextTasks || nextEvent;
+  const nextMediaTitle = hasMedia && !hasOtherDetail;
+
+  // Read outgoing ghost geometry before mutating hidden/dataset attributes.
+  const outgoingGhosts = canAnimate
+    ? [
+      lastCompactState.event && !nextEvent && captureCompactGhost(compactEvent),
+      lastCompactState.tasks && !nextTasks && captureCompactGhost(compactTasks),
+      lastCompactState.mediaTitle && !nextMediaTitle && captureCompactGhost(compactBrowserTitleWrap),
+    ].filter(Boolean)
+    : [];
+
+  compactBrowser.dataset.visible = String(hasMedia);
+  compactBrowser.inert = !hasMedia || wantsExpanded;
+  if (hasMedia && !wantsExpanded) compactBrowser.dataset.waveActive = 'true';
+  else if (!hasMedia) compactBrowser.dataset.waveActive = 'false';
+
+  for (const snapshot of outgoingGhosts) mountCompactGhost(snapshot);
+
+  compactBrowserTitleWrap.hidden = !nextMediaTitle;
+  expandButton.dataset.idle = String(!hasOtherDetail && !nextMediaTitle);
+
+  if (canAnimate) {
+    if (!lastCompactState.dot && nextDot) {
+      compactTimeDot.animate([
+        { opacity: 0, transform: 'scale(0.4)' },
+        { opacity: 1, transform: 'scale(1)' },
+      ], { duration: 150, easing: EASE_OUT });
+    }
+    const entering = [
+      !lastCompactState.event && nextEvent && compactEvent,
+      !lastCompactState.tasks && nextTasks && compactTasks,
+      !lastCompactState.mediaTitle && nextMediaTitle && compactBrowserTitleWrap,
+    ].filter(Boolean);
+    for (const el of entering) {
+      el.animate([
+        { opacity: 0, transform: 'translate3d(-5px, 0, 0)' },
+        { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+      ], { duration: 150, easing: EASE_OUT });
+    }
+  }
+
+  lastCompactState = {
+    dot: nextDot,
+    event: nextEvent,
+    tasks: nextTasks,
+    mediaTitle: nextMediaTitle,
+  };
+
+  updateCompactAriaLabel();
+
+  const resized = measureCompactWidth();
+  if (canAnimate && prevVisualWidth > 0 && compactWidth) {
+    const align = document.body.dataset.align || 'center';
+    const dx = align === 'left'
+      ? 0
+      : align === 'right'
+        ? compactWidth - prevVisualWidth
+        : (compactWidth - prevVisualWidth) / 2;
+    if (Math.abs(dx) >= 0.5) {
+      compactTimeFlip?.cancel();
+      compactTimeFlip = compactTime.animate([
+        { transform: `translate3d(${dx.toFixed(2)}px, 0, 0)` },
+        { transform: 'translate3d(0, 0, 0)' },
+      ], { duration: 160, easing: EASE_MORPH });
+    }
+  }
+  if (orbChanged && !resized) sendPointerRegion();
 }
 
 function mediaTimeText(seconds) {
@@ -579,7 +882,8 @@ function syncMediaTimeline(sessionChanged) {
     mediaClock = undefined;
     scrubPosition = undefined;
     pendingSeek = undefined;
-    mediaTimeline.hidden = true;
+    mediaTimelineWrap.dataset.visible = 'false';
+    mediaTimelineWrap.inert = true;
     return;
   }
 
@@ -608,7 +912,8 @@ function syncMediaTimeline(sessionChanged) {
     // Keep the seek target stationary as elapsed time gains a digit.
     mediaTimeline.style.setProperty('--time-width', `${total.length}ch`);
   }
-  mediaTimeline.hidden = false;
+  mediaTimelineWrap.dataset.visible = 'true';
+  mediaTimelineWrap.inert = false;
   mediaSeek.hidden = !canSeek;
   if (canSeek) mediaProgress.setAttribute('aria-hidden', 'true');
   else mediaProgress.removeAttribute('aria-hidden');
@@ -733,13 +1038,17 @@ mediaSeek.addEventListener('pointercancel', () => {
   updateBrowserProgress();
 });
 
-function renderPlayback(animateIcon = false) {
+function renderPlayback() {
   const playing = pendingPlayback?.playing ?? Boolean(browserMedia?.playing);
   const wasPlaying = browserPlayer.dataset.playing === 'true';
   if (wasPlaying !== playing) {
     for (const animation of waveReset) animation.cancel();
-    const visibleBars = wantsExpanded ? (browserPlayer.closest('[hidden], [inert]') ? [] : waveBars)
-      : (compactBrowser.hidden ? [] : miniBars);
+    waveReset = [];
+    waveBloom?.cancel();
+    waveBloom = undefined;
+    const expandedWaveVisible = wantsExpanded && !browserPlayer.closest('[hidden], [inert]');
+    const orbWaveVisible = !wantsExpanded && compactBrowser.dataset.visible === 'true';
+    const visibleBars = expandedWaveVisible ? waveBars : (orbWaveVisible ? miniBars : []);
     const frames = islandVisible && wasPlaying && !reducedMotion.matches
       ? visibleBars.map((bar) => {
         const frame = getComputedStyle(bar);
@@ -748,26 +1057,43 @@ function renderPlayback(animateIcon = false) {
       : [];
     browserPlayer.dataset.playing = String(playing);
     compactBrowser.dataset.playing = String(playing);
-    // The orb's bars have different resting styles to form the pause symbol.
-    const rest = visibleBars === miniBars ? {} : { transform: 'scaleY(.20)', opacity: 0.55 };
-    waveReset = frames.map((frame, index) => visibleBars[index].animate([frame, rest], {
-      duration: 300, easing: 'cubic-bezier(.15,.72,.24,1)',
-    }));
+    if (frames.length) {
+      const currentReset = frames.map((frame, index) => visibleBars[index].animate([
+        frame,
+        { transform: 'scaleY(.20)', opacity: 0.55 },
+      ], { duration: 240, easing: EASE_OUT }));
+      waveReset = currentReset;
+      let remaining = currentReset.length;
+      const clearWaveReset = () => {
+        if (--remaining === 0 && waveReset === currentReset) {
+          waveReset = [];
+        }
+      };
+      for (const animation of currentReset) {
+        animation.addEventListener('finish', clearWaveReset, { once: true });
+        animation.addEventListener('cancel', clearWaveReset, { once: true });
+      }
+    } else if (playing && islandVisible && !reducedMotion.matches) {
+      const targetWave = expandedWaveVisible ? mediaWaveEl : (orbWaveVisible ? miniWaveEl : null);
+      if (targetWave) {
+        const bloom = targetWave.animate([
+          { transform: 'scaleY(0.36)', opacity: 0.65 },
+          { transform: 'scaleY(1)', opacity: 1 },
+        ], { duration: 190, easing: EASE_OUT });
+        waveBloom = bloom;
+        const clearBloom = () => {
+          if (waveBloom === bloom) waveBloom = undefined;
+        };
+        bloom.addEventListener('finish', clearBloom, { once: true });
+        bloom.addEventListener('cancel', clearBloom, { once: true });
+      }
+    }
   }
 
   browserPlay.disabled = !browserMedia?.canToggle;
   const label = playing ? 'Pause media' : 'Play media';
   if (browserPlay.getAttribute('aria-label') !== label) {
     browserPlay.setAttribute('aria-label', label);
-    const icon = browserPlay.firstElementChild;
-    icon.className = `icon icon-${playing ? 'pause' : 'play'}`;
-    if (animateIcon && !reducedMotion.matches) {
-      iconMotion?.cancel();
-      iconMotion = icon.animate([
-        { transform: 'scale(.72)', opacity: 0.5 },
-        { transform: 'scale(1)', opacity: 1 },
-      ], { duration: 150, easing: 'ease-out' });
-    }
   }
 }
 
@@ -782,7 +1108,7 @@ browserPlay.addEventListener('click', () => {
   clearPlaybackIntent();
   const position = pendingSeek?.position ?? (mediaClock ? timelinePosition(mediaClock, Date.now()) : undefined);
   pendingPlayback = { playing, position, sessionKey: browserMedia.sessionKey };
-  renderPlayback(true);
+  renderPlayback();
   updateBrowserProgress();
   desktopWindow.setBrowserPlayback(playing, browserMedia.sessionKey);
   playbackTimeout = setTimeout(() => {
@@ -815,7 +1141,7 @@ mediaSourceSwitch.addEventListener('click', (event) => {
   if (nextSource?.id) desktopWindow.selectMediaSource?.(nextSource.id);
   if (event.detail > 0) mediaSourceSwitch.blur();
 });
-browserArtwork.addEventListener('error', () => { browserArtwork.hidden = true; });
+browserArtwork.addEventListener('error', () => { browserArtwork.dataset.visible = 'false'; });
 
 window.islandWindow.onBrowserMedia((session) => {
   const sessionChanged = browserMedia?.sessionKey !== session?.sessionKey;
@@ -825,22 +1151,36 @@ window.islandWindow.onBrowserMedia((session) => {
   if (session && browserMedia && islandVisible && wantsExpanded && !reducedMotion.matches
     && island.dataset.panel === 'panel-media'
     && (sessionChanged || session.title !== browserMedia.title || artworkChanged)) {
+    trackMetaMotion?.cancel();
+    previousTrackMotion?.cancel();
     trackMeta.parentNode.querySelector('.previous-track')?.remove();
+    const metaWidth = trackMeta.offsetWidth;
     const previous = trackMeta.cloneNode(true);
     previous.querySelectorAll('[id]').forEach((node) => node.removeAttribute('id'));
     previous.classList.add('previous-track');
     previous.setAttribute('aria-hidden', 'true');
+    if (metaWidth > 0) previous.style.width = `${metaWidth}px`;
     trackMeta.after(previous);
-    previous.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 160 }).onfinish = () => previous.remove();
-    trackMeta.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 180 });
+    previousTrackMotion = previous.animate([
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+      { opacity: 0, transform: 'translate3d(0, -3px, 0)' },
+    ], { duration: 140, easing: EASE_EXIT });
+    previousTrackMotion.onfinish = () => previous.remove();
+    trackMetaMotion = trackMeta.animate([
+      { opacity: 0, transform: 'translate3d(0, 4px, 0)' },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    ], { duration: 170, easing: EASE_OUT });
   }
   browserMedia = session && { ...session, artwork };
   browserPrevious.disabled = !session?.canPrevious;
   browserNext.disabled = !session?.canNext;
   if (pendingPlayback && (pendingPlayback.sessionKey !== session?.sessionKey
     || pendingPlayback.playing === session?.playing)) clearPlaybackIntent();
-  mediaIdle.hidden = Boolean(session);
-  browserPlayer.hidden = !session;
+  const hasSession = Boolean(session);
+  mediaIdle.dataset.visible = String(!hasSession);
+  mediaIdle.inert = hasSession;
+  browserPlayer.dataset.visible = String(hasSession);
+  browserPlayer.inert = !hasSession;
   renderPlayback();
 
   if (session) {
@@ -853,13 +1193,11 @@ window.islandWindow.onBrowserMedia((session) => {
     if (browserStatus.textContent !== status) {
       browserStatus.textContent = status;
     }
-    const artIconClass = session.kind === 'video' ? 'icon icon-video' : 'icon icon-music-2';
-    if (browserArtIcon && browserArtIcon.className !== artIconClass) {
-      browserArtIcon.className = artIconClass;
-    }
+    if (browserArtIcon) setIcon(browserArtIcon, session.kind === 'video' ? 'video' : 'music-2');
     const sources = Array.isArray(session.sources) ? session.sources : [];
     const hasMultiple = sources.length > 1;
-    mediaSourceSwitch.hidden = !hasMultiple;
+    mediaSourceSwitch.dataset.visible = String(hasMultiple);
+    mediaSourceSwitch.inert = !hasMultiple;
     if (hasMultiple) {
       const activeIdx = Math.max(0, sources.findIndex((item) => item.active));
       const nextSource = sources[(activeIdx + 1) % sources.length];
@@ -874,12 +1212,13 @@ window.islandWindow.onBrowserMedia((session) => {
       browserPlayer.style.setProperty('--wave-gain', '1');
     }
   } else {
-    mediaSourceSwitch.hidden = true;
+    mediaSourceSwitch.dataset.visible = 'false';
+    mediaSourceSwitch.inert = true;
     browserPlayer.style.setProperty('--wave-gain', '1');
   }
 
   if (artworkChanged) {
-    browserArtwork.hidden = !artwork;
+    browserArtwork.dataset.visible = String(Boolean(artwork));
     if (artwork) browserArtwork.src = artwork;
     else browserArtwork.removeAttribute('src');
   }
@@ -893,6 +1232,15 @@ function readSaved(key) {
     return JSON.parse(localStorage.getItem(key));
   } catch {
     return null;
+  }
+}
+
+function writeSaved(key, value) {
+  try {
+    localStorage.setItem(key, value);
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -969,6 +1317,7 @@ for (const [key, value] of Object.entries(savedEvents ?? {})) {
 const calendarMonthButton = byId('calendar-month');
 const previousMonthButton = byId('previous-month');
 const nextMonthButton = byId('next-month');
+const calendarGridView = byId('calendar-grid-view');
 const calendarWeekdays = byId('calendar-weekdays');
 const calendarDays = byId('calendar-days');
 const calendarPicker = byId('calendar-picker');
@@ -981,6 +1330,7 @@ const eventInput = byId('event-input');
 const eventTimePill = byId('event-time-pill');
 const eventTimeSep = byId('event-time-sep');
 let eventTime = null;
+const eventScrollWrap = byId('event-scroll-wrap');
 const eventScroll = byId('event-scroll');
 const eventList = byId('event-list');
 const addEventButton = byId('add-event');
@@ -989,8 +1339,11 @@ const monthlyScroll = byId('monthly-scroll');
 const monthlyList = byId('monthly-list');
 const monthlyArchive = byId('monthly-archive');
 const monthlyArchiveToggle = byId('monthly-archive-toggle');
+const monthlyArchiveBody = byId('monthly-archive-body');
 const monthlyArchiveCount = byId('monthly-archive-count');
 const monthlyArchivedList = byId('monthly-archived-list');
+let monthlyClearTimeout;
+let calendarNudgeMotion;
 const monthFormat = new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' });
 const shortMonthFormat = new Intl.DateTimeFormat(undefined, { month: 'short' });
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'full' });
@@ -1060,7 +1413,7 @@ function updateReminder(now) {
   const next = due[0];
   if (!next || !islandVisible) {
     if (!compactEvent.hidden) {
-      compactEvent.hidden = true;
+      setCompactSegmentVisible(compactEvent, false);
       updateCompactDetails();
     }
     return;
@@ -1068,16 +1421,17 @@ function updateReminder(now) {
   if (compactEvent.hidden && lastReminderMinute === date + time) return;
   compactEvent.dataset.date = date;
   const suffix = due.length > 1 ? ` +${due.length - 1}` : '';
-  compactEventTime.textContent = time;
+  const displayTime = formatClockTime(upcoming);
+  compactEventTime.textContent = displayTime;
   compactEventTitle.textContent = `${next.title}${suffix}`;
-  compactEvent.dataset.label = `${time} ${next.title}${suffix}`;
+  compactEvent.dataset.label = `${displayTime} ${next.title}${suffix}`;
   if (!compactEvent.hidden) return;
   lastReminderMinute = date + time;
-  compactEvent.hidden = false;
+  setCompactSegmentVisible(compactEvent, true);
   updateCompactDetails();
   clearTimeout(reminderTimeout);
   reminderTimeout = setTimeout(() => {
-    compactEvent.hidden = true;
+    setCompactSegmentVisible(compactEvent, false);
     updateCompactDetails();
   }, 8000);
 }
@@ -1123,7 +1477,7 @@ function markCalendarDates(newEventDate) {
   }
 }
 
-function renderCalendar() {
+function renderCalendar(direction = 0) {
   const year = viewMonth.getFullYear();
   const month = viewMonth.getMonth();
   const offset = (viewMonth.getDay() - firstWeekday + 7) % 7;
@@ -1144,6 +1498,13 @@ function renderCalendar() {
   }
   calendarDays.replaceChildren(...buttons);
   markCalendarDates();
+  if (direction && wantsExpanded && islandVisible && !reducedMotion.matches) {
+    calendarNudgeMotion?.cancel();
+    calendarNudgeMotion = calendarDays.animate([
+      { opacity: 0.2, transform: `translate3d(${direction * 8}px, 0, 0)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    ], { duration: 150, easing: EASE_OUT });
+  }
   renderMonthlyEvents(undefined, true);
   sendPointerRegion();
 }
@@ -1157,11 +1518,11 @@ function updateOverflow(scroll) {
 function updateMonthlyVisibility() {
   const visible = wantsExpanded && island.dataset.panel === 'panel-calendar' && monthHasEvents;
   monthlyWindow.toggleAttribute('data-visible', visible);
-  monthlyWindow.inert = !visible || !calendarOverlay.hidden;
+  monthlyWindow.inert = !visible || eventPopupOpen;
   sendPointerRegion();
 }
 
-function createMonthlyRow({ date, index, time, title, done }, added) {
+function createMonthlyRow({ date, index, entry, time, title, done }, added) {
   const row = document.createElement('li');
   row.dataset.date = date;
   row.dataset.index = index;
@@ -1184,11 +1545,15 @@ function createMonthlyRow({ date, index, time, title, done }, added) {
   label.className = 'monthly-title';
   label.textContent = title;
   label.tabIndex = 0;
-  label.addEventListener('dblclick', () => openEventPopup(date, index));
+  const openCurrentPopup = () => {
+    const currentIndex = calendarEvents[date]?.indexOf(entry) ?? -1;
+    if (currentIndex >= 0) openEventPopup(date, currentIndex);
+  };
+  label.addEventListener('dblclick', openCurrentPopup);
   label.addEventListener('keydown', (event) => {
     if (event.key !== 'Enter' && event.key !== 'F2') return;
     event.preventDefault();
-    openEventPopup(date, index);
+    openCurrentPopup();
   });
   body.append(meta, label);
 
@@ -1199,9 +1564,7 @@ function createMonthlyRow({ date, index, time, title, done }, added) {
   toggleDone.className = 'monthly-action';
   toggleDone.type = 'button';
   toggleDone.setAttribute('aria-label', done ? `Restore ${title}` : `Mark ${title} done`);
-  const doneIcon = document.createElement('i');
-  doneIcon.className = `icon ${done ? 'icon-rotate-ccw' : 'icon-check'}`;
-  doneIcon.setAttribute('aria-hidden', 'true');
+  const doneIcon = createIcon(done ? 'rotate-ccw' : 'check');
   toggleDone.append(doneIcon);
   toggleDone.addEventListener('click', (event) => updateEntry(event, false));
 
@@ -1209,28 +1572,95 @@ function createMonthlyRow({ date, index, time, title, done }, added) {
   remove.className = 'monthly-action';
   remove.type = 'button';
   remove.setAttribute('aria-label', `Delete ${title}`);
-  const removeIcon = document.createElement('i');
-  removeIcon.className = 'icon icon-trash-2';
-  removeIcon.setAttribute('aria-hidden', 'true');
+  const removeIcon = createIcon('trash-2');
   remove.append(removeIcon);
   remove.addEventListener('click', (event) => updateEntry(event, true));
 
   function updateEntry(event, deleting) {
+    if (row.hasAttribute('data-leaving')) return;
     const dayEvents = calendarEvents[date];
-    if (!dayEvents?.[index]) return;
+    const currentIndex = dayEvents ? dayEvents.indexOf(entry) : -1;
+    if (currentIndex < 0) return;
     const list = row.parentElement;
-    const position = Array.prototype.indexOf.call(list.children, row);
+    const position = list ? Array.prototype.indexOf.call(list.children, row) : -1;
+    const keyboard = event.detail === 0;
+    const month = dateKey(viewMonth).slice(0, 7);
+    const totalEvents = Object.keys(calendarEvents)
+      .filter((key) => key.startsWith(`${month}-`))
+      .reduce((sum, key) => sum + calendarEvents[key].length, 0);
+
+    // Mutate and persist immediately so closing Island, switching months, or
+    // rapidly triggering sibling rows never drops or corrupts calendar data.
     if (deleting) {
-      dayEvents.splice(index, 1);
+      dayEvents.splice(currentIndex, 1);
       if (!dayEvents.length) delete calendarEvents[date];
     } else {
-      dayEvents[index].done = !done;
+      entry.done = !entry.done;
     }
-    saveCalendar();
-    if (event.detail !== 0) return;
-    const neighbor = list.children[position] ?? list.lastElementChild;
-    const fallback = monthlyArchive.hidden ? calendarMonthButton : monthlyArchiveToggle;
-    (neighbor?.querySelector('.monthly-title') ?? fallback).focus();
+    const rowMonth = date.slice(0, 7);
+    persistCalendar();
+    renderEvents();
+
+    const focusNeighbor = () => {
+      if (!keyboard) return;
+      let neighbor = list?.children[position];
+      while (neighbor?.inert) neighbor = neighbor.nextElementSibling;
+      if (!neighbor) neighbor = [...(list?.children ?? [])].reverse().find((el) => !el.inert);
+      const fallback = monthlyArchive.hidden ? calendarMonthButton : monthlyArchiveToggle;
+      (neighbor?.querySelector('.monthly-title') ?? fallback).focus();
+    };
+
+    // Let the entire monthly card fade cleanly when removing the month's final event.
+    if (deleting && totalEvents <= 1) {
+      renderMonthlyEvents();
+      focusNeighbor();
+      return;
+    }
+
+    if (renderedMonth === rowMonth) {
+      const monthEvents = Object.keys(calendarEvents)
+        .filter((key) => key.startsWith(`${rowMonth}-`))
+        .sort()
+        .flatMap(dayEntries);
+      archivedEvents = monthEvents.filter((item) => item.done);
+      monthHasEvents = monthEvents.length > 0;
+      const activeCount = monthEvents.length - archivedEvents.length;
+      monthlyCount.textContent = activeCount ? `${activeCount} open` : '';
+      monthlyArchive.hidden = archivedEvents.length === 0;
+      monthlyArchiveCount.textContent = String(archivedEvents.length);
+      updateMonthlyVisibility();
+    }
+
+    const finish = () => {
+      const stillActive = renderedMonth === rowMonth && row.isConnected && row.parentElement === list;
+      row.remove();
+      if (!stillActive) return;
+      const anyLeaving = monthlyList.querySelector('[data-leaving]')
+        || monthlyArchivedList.querySelector('[data-leaving]');
+      if (!anyLeaving) renderMonthlyEvents();
+      else updateOverflow(monthlyScroll);
+      focusNeighbor();
+    };
+
+    if (!reducedMotion.matches && islandVisible) {
+      row.inert = true;
+      row.setAttribute('data-leaving', '');
+      const height = row.offsetHeight;
+      const exit = row.animate([
+        { height: `${height}px`, opacity: 1, transform: 'translate3d(0, 0, 0)' },
+        { height: '0px', opacity: 0, transform: 'translate3d(-5px, 0, 0)', paddingTop: '0px', paddingBottom: '0px' },
+      ], { duration: 165, easing: EASE_EXIT });
+      let settled = false;
+      const done = () => {
+        if (settled) return;
+        settled = true;
+        finish();
+      };
+      exit.onfinish = done;
+      exit.oncancel = done;
+    } else {
+      finish();
+    }
   }
 
   actions.append(toggleDone, remove);
@@ -1242,6 +1672,8 @@ function createMonthlyRow({ date, index, time, title, done }, added) {
 }
 
 function renderMonthlyEvents(added, resetScroll = false) {
+  clearTimeout(monthlyClearTimeout);
+  monthlyClearTimeout = undefined;
   const month = dateKey(viewMonth).slice(0, 7);
   const changed = renderedMonth !== month;
   if (changed) archivedExpanded = false;
@@ -1251,14 +1683,23 @@ function renderMonthlyEvents(added, resetScroll = false) {
 
   const previousScroll = changed || resetScroll ? 0 : monthlyScroll.scrollTop;
   archivedEvents = events.filter((item) => item.done);
-  monthlyArchivedList.replaceChildren();
   monthHasEvents = events.length > 0;
   if (!monthHasEvents) {
-    monthlyList.replaceChildren();
-    monthlyArchive.hidden = true;
+    const wasVisible = monthlyWindow.hasAttribute('data-visible');
     updateMonthlyVisibility();
+    const clear = () => {
+      monthlyClearTimeout = undefined;
+      if (monthHasEvents) return;
+      monthlyList.replaceChildren();
+      monthlyArchivedList.replaceChildren();
+      monthlyArchive.hidden = true;
+    };
+    // Keep the last row rendered while the companion surface fades out.
+    if (wasVisible && !reducedMotion.matches) monthlyClearTimeout = setTimeout(clear, 160);
+    else clear();
     return;
   }
+  monthlyArchivedList.replaceChildren();
   const activeEvents = events.filter((item) => !item.done);
   const activeRows = activeEvents.map((item) => createMonthlyRow(item, added));
 
@@ -1278,35 +1719,46 @@ function updateMonthlyArchive() {
     monthlyArchivedList.replaceChildren(...archivedEvents.map((item) => createMonthlyRow(item)));
   }
   monthlyArchiveToggle.setAttribute('aria-expanded', String(archivedExpanded));
-  monthlyArchivedList.hidden = !archivedExpanded;
+  monthlyArchiveBody.dataset.open = String(archivedExpanded);
+  monthlyArchiveBody.inert = !archivedExpanded;
 }
 
 monthlyArchiveToggle.addEventListener('click', (event) => {
   archivedExpanded = !archivedExpanded;
   updateMonthlyArchive();
   updateOverflow(monthlyScroll);
+  sendPointerRegion();
   if (event.detail > 0) monthlyArchiveToggle.blur();
 });
+monthlyArchiveBody.addEventListener('transitionend', (event) => {
+  if (event.target === monthlyArchiveBody && event.propertyName === 'grid-template-rows') {
+    sendPointerRegion();
+  }
+});
 
-function saveCalendar(added) {
-  localStorage.setItem(calendarKey, JSON.stringify(calendarEvents));
+function persistCalendar(added) {
+  writeSaved(calendarKey, JSON.stringify(calendarEvents));
   updateReminder(new Date());
   markCalendarDates(added?.first ? added.date : undefined);
+}
+
+function saveCalendar(added) {
+  persistCalendar(added);
   renderEvents(added?.index);
   renderMonthlyEvents(added);
 }
 
 function renderEvents(addedIndex, editIndex) {
   if (!selectedDay) return;
-  const events = calendarEvents[selectedDay] ?? [];
-  selectedDate.textContent = dayFormat.format(keyDate(selectedDay));
+  const day = selectedDay;
+  selectedDate.textContent = dayFormat.format(keyDate(day));
   let startEdit;
-  const rows = dayEntries(selectedDay).map(({ entry, index, time, title }, position) => {
+  const rows = dayEntries(day).map(({ entry, index, time, title }, position) => {
     const item = document.createElement('li');
     if (index === addedIndex) item.classList.add('event-arrival');
     const label = document.createElement('span');
     const remove = document.createElement('button');
-    const icon = document.createElement('i');
+    const icon = createIcon('x');
     if (time) {
       const stamp = document.createElement('time');
       stamp.dateTime = time;
@@ -1317,7 +1769,8 @@ function renderEvents(addedIndex, editIndex) {
     const edit = makeEditable(label, entry.text, 'Edit event', (text) => {
       entry.text = text;
       saveCalendar();
-      return eventList.querySelector(`[data-index="${index}"] .editable`);
+      const currentIndex = calendarEvents[day]?.indexOf(entry) ?? -1;
+      return eventList.querySelector(`[data-index="${currentIndex}"] .editable`);
     });
     item.dataset.index = index;
     if (index === editIndex) startEdit = edit;
@@ -1325,21 +1778,58 @@ function renderEvents(addedIndex, editIndex) {
     remove.className = 'icon-button event-remove';
     remove.type = 'button';
     remove.setAttribute('aria-label', `Remove event ${entry.text}`);
-    icon.className = 'icon icon-x';
-    icon.setAttribute('aria-hidden', 'true');
     remove.append(icon);
     remove.addEventListener('click', () => {
-      events.splice(index, 1);
-      if (!events.length) delete calendarEvents[selectedDay];
-      saveCalendar();
-      (eventList.children[Math.min(position, events.length - 1)]?.querySelector('button') ?? eventInput)
-        .focus({ preventScroll: true });
+      if (item.hasAttribute('data-leaving')) return;
+      const dayEvents = calendarEvents[day];
+      const currentIndex = dayEvents ? dayEvents.indexOf(entry) : -1;
+      if (currentIndex < 0) return;
+      const hadMultiple = dayEvents.length > 1;
+      // Mutate and persist immediately so closing the popup or rapid sibling
+      // deletes never drop or splice the wrong entry.
+      dayEvents.splice(currentIndex, 1);
+      if (!dayEvents.length) delete calendarEvents[day];
+      persistCalendar();
+      renderMonthlyEvents();
+      const finish = () => {
+        const sameList = day === selectedDay && item.parentElement === eventList;
+        item.remove();
+        if (!sameList || eventList.querySelector('[data-leaving]')) return;
+        renderEvents();
+        if (!eventPopupOpen) return;
+        const remaining = eventList.children.length;
+        const target = remaining
+          ? eventList.children[Math.min(position, remaining - 1)]?.querySelector('button')
+          : null;
+        (target ?? eventInput).focus({ preventScroll: true });
+      };
+      if (hadMultiple && !reducedMotion.matches && islandVisible) {
+        item.inert = true;
+        item.setAttribute('data-leaving', '');
+        const height = item.offsetHeight;
+        const exit = item.animate([
+          { height: `${height}px`, opacity: 1, transform: 'translate3d(0, 0, 0)' },
+          { height: '0px', opacity: 0, transform: 'translate3d(-5px, 0, 0)', paddingTop: '0px', paddingBottom: '0px' },
+        ], { duration: 165, easing: EASE_EXIT });
+        let settled = false;
+        const done = () => {
+          if (settled) return;
+          settled = true;
+          finish();
+        };
+        exit.onfinish = done;
+        exit.oncancel = done;
+      } else {
+        finish();
+      }
     });
     item.append(label, remove);
     return item;
   });
   eventList.replaceChildren(...rows);
-  eventScroll.hidden = !rows.length;
+  const hasRows = rows.length > 0;
+  eventScrollWrap.dataset.visible = String(hasRows);
+  eventScrollWrap.inert = !hasRows;
   startEdit?.();
   eventList.querySelector('.event-arrival')?.scrollIntoView({ block: 'nearest' });
   updateOverflow(eventScroll);
@@ -1400,14 +1890,30 @@ eventInput.addEventListener('keydown', (event) => {
 
 eventTimePill.addEventListener('click', () => releaseEventTimeToInput());
 
+let overlayCloseTimeout;
+let overlayCloseTransitionHandler;
+
+function clearOverlayClosingState() {
+  clearTimeout(overlayCloseTimeout);
+  overlayCloseTimeout = undefined;
+  if (overlayCloseTransitionHandler) {
+    calendarOverlay.removeEventListener('transitionend', overlayCloseTransitionHandler);
+    overlayCloseTransitionHandler = undefined;
+  }
+  calendarOverlay.removeAttribute('data-closing');
+}
+
 function openEventPopup(key, editIndex) {
   clearTimeout(leaveTimeout);
+  clearOverlayClosingState();
   selectedDay = key;
   monthlyOpener = editIndex === undefined ? null : calendarEvents[key][editIndex];
   eventInput.value = '';
   setEventTime(null);
   markCalendarDates();
-  calendarOverlay.hidden = false;
+  eventPopupOpen = true;
+  calendarOverlay.dataset.open = 'true';
+  calendarOverlay.inert = false;
   calendarPanels.inert = true;
   calendarNav.inert = true;
   updateMonthlyVisibility();
@@ -1417,12 +1923,24 @@ function openEventPopup(key, editIndex) {
 }
 
 function closeEventPopup() {
+  if (!eventPopupOpen) return;
+  clearOverlayClosingState();
   const opener = calendarDays.querySelector(`[data-date="${selectedDay}"]`);
   const index = monthlyOpener ? calendarEvents[selectedDay]?.indexOf(monthlyOpener) : -1;
   const monthlyLabel = index >= 0 && monthlyWindow.querySelector(
     `[data-date="${selectedDay}"][data-index="${index}"] .monthly-title`);
   monthlyOpener = null;
-  calendarOverlay.hidden = true;
+  eventPopupOpen = false;
+  calendarOverlay.dataset.closing = 'true';
+  calendarOverlay.dataset.open = 'false';
+  calendarOverlay.inert = true;
+  overlayCloseTransitionHandler = (event) => {
+    if (event.target === calendarOverlay && event.propertyName === 'opacity') {
+      clearOverlayClosingState();
+    }
+  };
+  calendarOverlay.addEventListener('transitionend', overlayCloseTransitionHandler);
+  overlayCloseTimeout = setTimeout(clearOverlayClosingState, 150);
   calendarPanels.inert = false;
   calendarNav.inert = false;
   updateMonthlyVisibility();
@@ -1446,7 +1964,7 @@ byId('close-events').addEventListener('click', closeEventPopup);
 calendarPopup.addEventListener('keydown', (event) => {
   if (event.key !== 'Tab') return;
   const controls = [...calendarPopup.querySelectorAll('button, input, textarea, [tabindex="0"]')]
-    .filter((control) => !control.disabled && !control.closest('[hidden]'));
+    .filter((control) => !control.disabled && !control.closest('[hidden], [inert]'));
   const first = controls[0];
   const last = controls.at(-1);
   if ((!event.shiftKey && event.target === last) || (event.shiftKey && event.target === first)) {
@@ -1455,7 +1973,7 @@ calendarPopup.addEventListener('keydown', (event) => {
   }
 });
 
-function renderMonthPicker() {
+function renderMonthPicker(direction = 0) {
   calendarMonthButton.textContent = String(pickerYear);
   const now = new Date();
   const nowYear = now.getFullYear();
@@ -1479,15 +1997,23 @@ function renderMonthPicker() {
     buttons.push(button);
   }
   calendarPicker.replaceChildren(...buttons);
+  if (direction && wantsExpanded && islandVisible && !reducedMotion.matches) {
+    calendarNudgeMotion?.cancel();
+    calendarNudgeMotion = calendarPicker.animate([
+      { opacity: 0.2, transform: `translate3d(${direction * 8}px, 0, 0)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    ], { duration: 150, easing: EASE_OUT });
+  }
 }
 
 function setMonthPickerOpen(open) {
   if (monthPickerOpen === open) return;
   monthPickerOpen = open;
   calendarMonthButton.setAttribute('aria-expanded', String(open));
-  calendarWeekdays.hidden = open;
-  calendarDays.hidden = open;
-  calendarPicker.hidden = !open;
+  calendarGridView.dataset.visible = String(!open);
+  calendarGridView.inert = open;
+  calendarPicker.dataset.visible = String(open);
+  calendarPicker.inert = !open;
   if (open) {
     pickerYear = viewMonth.getFullYear();
     previousMonthButton.setAttribute('aria-label', 'Previous year');
@@ -1501,11 +2027,11 @@ function setMonthPickerOpen(open) {
   sendPointerRegion();
 }
 
-function showMonth(date) {
+function showMonth(date, direction = 0) {
   viewMonth = monthStart(date);
   selectedDay = null;
   if (monthPickerOpen) setMonthPickerOpen(false);
-  renderCalendar();
+  renderCalendar(direction);
 }
 
 for (let index = 0; index < 7; index++) {
@@ -1516,17 +2042,17 @@ for (let index = 0; index < 7; index++) {
 previousMonthButton.addEventListener('click', () => {
   if (monthPickerOpen) {
     pickerYear = Math.max(1970, pickerYear - 1);
-    renderMonthPicker();
+    renderMonthPicker(-1);
   } else {
-    showMonth(monthStart(viewMonth, -1));
+    showMonth(monthStart(viewMonth, -1), -1);
   }
 });
 nextMonthButton.addEventListener('click', () => {
   if (monthPickerOpen) {
     pickerYear = Math.min(2100, pickerYear + 1);
-    renderMonthPicker();
+    renderMonthPicker(1);
   } else {
-    showMonth(monthStart(viewMonth, 1));
+    showMonth(monthStart(viewMonth, 1), 1);
   }
 });
 calendarMonthButton.addEventListener('click', (event) => {
@@ -1574,10 +2100,10 @@ eventForm.addEventListener('submit', (event) => {
   if (!reducedMotion.matches) {
     addEventMotion?.cancel();
     addEventMotion = addEventButton.animate([
-      { scale: 0.9 },
-      { scale: 1.035, offset: 0.65 },
+      { scale: 0.92 },
+      { scale: 1.03, offset: 0.6 },
       { scale: 1 },
-    ], { duration: 180, easing: 'ease-out' });
+    ], { duration: 150, easing: EASE_OUT });
   }
 });
 for (const scroll of [eventScroll, monthlyScroll]) {
@@ -1589,24 +2115,30 @@ renderCalendar();
 
 const timerKey = 'island.timer';
 const durationKey = 'island.timer.durations';
-const defaultMinutes = { focus: 25, break: 5 };
-const durationLimit = { focus: 120, break: 30 };
+const defaultSeconds = { focus: 25 * 60, break: 5 * 60 };
+const durationLimitSeconds = { focus: 120 * 60, break: 30 * 60 };
 const savedDurations = readSaved(durationKey);
-const durationMinutes = {
-  focus: validMinutes(savedDurations?.focus, 'focus') ?? defaultMinutes.focus,
-  break: validMinutes(savedDurations?.break, 'break') ?? defaultMinutes.break,
+const durationSeconds = {
+  focus: validSeconds(savedDurations?.focusSeconds, 'focus')
+    ?? validSeconds(Number.isInteger(savedDurations?.focus) ? savedDurations.focus * 60 : null, 'focus')
+    ?? defaultSeconds.focus,
+  break: validSeconds(savedDurations?.breakSeconds, 'break')
+    ?? validSeconds(Number.isInteger(savedDurations?.break) ? savedDurations.break * 60 : null, 'break')
+    ?? defaultSeconds.break,
 };
 const focusPanel = byId('panel-focus');
-const focusMain = byId('focus-main');
+const focusHeaderRight = byId('focus-header-right');
+const sessionSummary = byId('session-summary');
+const sessionStepper = byId('session-stepper');
+const sessionDec = byId('session-dec');
+const sessionInc = byId('session-inc');
+const sessionStepperValue = byId('session-stepper-value');
 const editDuration = byId('edit-duration');
-const focusEditor = byId('focus-editor');
-const focusValue = byId('focus-value');
-const focusUnit = byId('focus-unit');
-const focusDec = byId('focus-dec');
-const focusInc = byId('focus-inc');
-const focusSave = byId('focus-save');
-const focusHint = byId('focus-hint');
-let editorOpener;
+const focusTimeInput = byId('focus-time-input');
+let stepperOpen = false;
+let draftSessionTarget = 1;
+let stepperMorphAnims = [];
+let timeEditing = false;
 const focusTime = byId('focus-time');
 const focusToggle = byId('focus-toggle');
 const focusReset = byId('focus-reset');
@@ -1623,11 +2155,7 @@ const sessionPips = Array.from({ length: maxSessions }, () => {
 const sessionClear = byId('session-clear');
 const pillTimer = byId('pill-timer');
 const pillTimerSvg = byId('pill-timer-svg');
-const pillTimerBreakMask = byId('pill-timer-break-mask');
-const pillTimerMaskArc = byId('pill-timer-mask-arc');
-const pillTimerTrack = byId('pill-timer-track');
 const pillTimerProgress = byId('pill-timer-progress');
-const pillTimerBreakProgress = byId('pill-timer-break-progress');
 const modeButtons = [...document.querySelectorAll('.focus-mode-switch [data-mode]')];
 let toneContext;
 let bellSetupTimeout;
@@ -1642,10 +2170,18 @@ let completedSessions = Number.isSafeInteger(savedTimer?.completedSessions)
 
 const PILL_RING_INSET = 0.5;
 const PILL_RING_PATH_LEN = 10000;
+const PILL_RING_MIN_PROGRESS = 0.002;
+const PILL_RING_MIN_STEP_MS = 33;
+const PILL_RING_MAX_STEP_MS = 500;
+const PILL_RING_TARGET_PHYS_PX = 0.2;
 let lastPillRingW = 0;
 let lastPillRingH = 0;
-let lastPillRingMode = '';
-let lastPillRingProgress = -1;
+let lastPillRingPerimeter = 0;
+let pillRingIdleResetTimeout;
+let pillRingProgressTimeout;
+let pillTimerMotion;
+let focusProgressMotion;
+let focusModeMotion;
 
 function capsulePath(w, h, inset = PILL_RING_INSET) {
   const r = Math.max(0.5, h / 2 - inset);
@@ -1672,59 +2208,123 @@ function syncPillTimerGeometry(width, height) {
   if (rw === lastPillRingW && rh === lastPillRingH) return;
   lastPillRingW = rw;
   lastPillRingH = rh;
+  lastPillRingPerimeter = capsulePerimeter(rw, rh);
 
-  const d = capsulePath(rw, rh);
   pillTimerSvg.setAttribute('viewBox', `0 0 ${rw} ${rh}`);
-  pillTimerBreakMask.setAttribute('x', '-4');
-  pillTimerBreakMask.setAttribute('y', '-4');
-  pillTimerBreakMask.setAttribute('width', String(rw + 8));
-  pillTimerBreakMask.setAttribute('height', String(rh + 8));
-  pillTimerTrack.setAttribute('d', d);
-  pillTimerProgress.setAttribute('d', d);
-  pillTimerBreakProgress.setAttribute('d', d);
-  pillTimerMaskArc.setAttribute('d', d);
-
-  // Even dash count keeps 12/3/6/9 o'clock symmetric with zero seam at top center.
-  const perimeter = capsulePerimeter(rw, rh);
-  const dashCount = Math.max(12, 2 * Math.round(perimeter / 16));
-  const period = perimeter / dashCount;
-  const dashLen = Math.max(1.2, period * 0.34);
-  const dashGap = period - dashLen;
-  pillTimer.style.setProperty('--break-dash', `${dashLen.toFixed(2)} ${dashGap.toFixed(2)}`);
-  pillTimer.style.setProperty('--break-offset', `${(-dashGap / 2).toFixed(2)}`);
+  pillTimerProgress.setAttribute('d', capsulePath(rw, rh));
 }
 
-function setPillTimerProgress(progress, instant = false) {
+function isPillTimerVisible() {
+  return islandVisible && !wantsExpanded;
+}
+
+function setPillTimerProgress(progress) {
   const clamped = Math.max(0, Math.min(1, progress));
   const offset = (PILL_RING_PATH_LEN * (1 - clamped)).toFixed(1);
   if (pillTimerProgress.style.strokeDashoffset === offset) return;
-  if (instant) {
-    pillTimerProgress.style.transition = 'none';
-    pillTimerMaskArc.style.transition = 'none';
-  }
   pillTimerProgress.style.strokeDashoffset = offset;
-  pillTimerMaskArc.style.strokeDashoffset = offset;
-  if (instant) {
-    pillTimerProgress.getBoundingClientRect();
-    pillTimerProgress.style.transition = '';
-    pillTimerMaskArc.style.transition = '';
+}
+
+function stopPillTimerMotion() {
+  clearTimeout(pillRingProgressTimeout);
+  pillRingProgressTimeout = undefined;
+  if (pillTimerMotion) {
+    pillTimerMotion.cancel();
+    pillTimerMotion = undefined;
   }
 }
 
-function validMinutes(value, mode) {
-  return Number.isInteger(value) && value >= 1 && value <= durationLimit[mode] ? value : null;
+function pillRingStepMs(duration) {
+  const perimeter = lastPillRingPerimeter || capsulePerimeter(compactWidth || 72, compactHeight || 34);
+  const dpr = Math.max(1, window.devicePixelRatio || 1);
+  const stepCssPx = PILL_RING_TARGET_PHYS_PX / dpr;
+  return duration * (stepCssPx / Math.max(1, perimeter));
+}
+
+function stepPillRingProgress() {
+  pillRingProgressTimeout = undefined;
+  if (timer.endsAt === null || !isPillTimerVisible() || reducedMotion.matches) return;
+  const duration = timer.durationMs;
+  if (duration <= 0) return;
+  const remainingMs = remainingTime();
+  if (remainingMs <= 0) return;
+  const frac = remainingMs / duration;
+  const visualProgress = Math.max(PILL_RING_MIN_PROGRESS, Math.min(1, 1 - frac));
+  const rawStepMs = pillRingStepMs(duration);
+  if (rawStepMs < PILL_RING_MIN_STEP_MS) {
+    updatePillRingFlow(true, false, false, duration, remainingMs, frac);
+    return;
+  }
+  setPillTimerProgress(visualProgress);
+  const delay = Math.min(PILL_RING_MAX_STEP_MS, Math.max(PILL_RING_MIN_STEP_MS, Math.round(rawStepMs)));
+  pillRingProgressTimeout = setTimeout(stepPillRingProgress, delay);
+}
+
+function updatePillRingFlow(running, complete, isIdle, duration, remainingMs, frac) {
+  const elapsedMs = Math.max(0, Math.min(duration, duration - remainingMs));
+  const elapsedProgress = complete ? 1 : isIdle ? 0 : Math.max(0, Math.min(1, 1 - frac));
+  const visualProgress = complete ? 1 : isIdle ? 0 : Math.max(PILL_RING_MIN_PROGRESS, elapsedProgress);
+
+  if (!running || duration <= 0 || !isPillTimerVisible() || reducedMotion.matches) {
+    stopPillTimerMotion();
+    if (!isIdle) setPillTimerProgress(visualProgress);
+    return;
+  }
+
+  const rawStepMs = pillRingStepMs(duration);
+  if (rawStepMs < PILL_RING_MIN_STEP_MS) {
+    clearTimeout(pillRingProgressTimeout);
+    pillRingProgressTimeout = undefined;
+    const minOffset = PILL_RING_PATH_LEN * (1 - PILL_RING_MIN_PROGRESS);
+    if (pillTimerMotion?.effect.getTiming().duration !== duration) {
+      pillTimerMotion?.cancel();
+      pillTimerMotion = pillTimerProgress.animate([
+        { strokeDashoffset: minOffset },
+        { strokeDashoffset: 0 },
+      ], { duration, fill: 'forwards', easing: 'linear' });
+      pillTimerMotion.currentTime = elapsedMs;
+    } else if (Math.abs(pillTimerMotion.currentTime - elapsedMs) > 60) {
+      pillTimerMotion.currentTime = elapsedMs;
+    }
+    return;
+  }
+
+  if (pillTimerMotion) {
+    pillTimerMotion.cancel();
+    pillTimerMotion = undefined;
+  }
+  setPillTimerProgress(visualProgress);
+  clearTimeout(pillRingProgressTimeout);
+  const delay = Math.min(PILL_RING_MAX_STEP_MS, Math.max(PILL_RING_MIN_STEP_MS, Math.round(rawStepMs)));
+  pillRingProgressTimeout = setTimeout(stepPillRingProgress, delay);
+}
+
+function stopFocusProgressMotion(keepCurrentTransform = true) {
+  if (!focusProgressMotion) return;
+  if (keepCurrentTransform) {
+    const progress = focusProgressMotion.effect.getComputedTiming().progress;
+    if (Number.isFinite(progress)) {
+      focusProgressFill.style.transform = `scaleX(${Math.max(0, Math.min(1, 1 - progress)).toFixed(4)})`;
+    }
+  }
+  focusProgressMotion.cancel();
+  focusProgressMotion = undefined;
+}
+
+function validSeconds(value, mode) {
+  return Number.isInteger(value) && value >= 1 && value <= durationLimitSeconds[mode] ? value : null;
 }
 
 function newTimer(mode) {
-  const durationMs = durationMinutes[mode] * 60000;
+  const durationMs = durationSeconds[mode] * 1000;
   return { mode, durationMs, remainingMs: durationMs, endsAt: null };
 }
 
 function readTimer() {
   const saved = savedTimer;
-  if (!saved || !Object.hasOwn(defaultMinutes, saved.mode)) return newTimer('focus');
+  if (!saved || !Object.hasOwn(defaultSeconds, saved.mode)) return newTimer('focus');
   const { mode } = saved;
-  const durationMs = (validMinutes(saved.durationMs / 60000, mode) ?? defaultMinutes[mode]) * 60000;
+  const durationMs = (validSeconds(saved.durationMs / 1000, mode) ?? defaultSeconds[mode]) * 1000;
   const remainingMs = Number.isFinite(saved.remainingMs)
     ? Math.min(durationMs, Math.max(0, saved.remainingMs))
     : durationMs;
@@ -1741,28 +2341,60 @@ function remainingTime() {
 }
 
 function saveTimer() {
-  localStorage.setItem(timerKey, JSON.stringify({ ...timer, completedSessions, sessionTarget }));
+  writeSaved(timerKey, JSON.stringify({ ...timer, completedSessions, sessionTarget }));
   desktopWindow.scheduleTimer?.(timer.endsAt);
 }
 
+const STALE_TIMER_GRACE_MS = 60000;
+const BELL_WARM_LEAD_MS = 2000;
+const BELL_SUSPEND_DELAY_MS = 2400;
+
+function scheduleBellSuspend(delayMs = BELL_SUSPEND_DELAY_MS) {
+  clearTimeout(bellSuspendTimeout);
+  bellSuspendTimeout = undefined;
+  if (!toneContext) return;
+  bellSuspendTimeout = setTimeout(() => {
+    bellSuspendTimeout = undefined;
+    if (timer.endsAt === null || remainingTime() > BELL_WARM_LEAD_MS) {
+      const ctx = toneContext;
+      toneContext = undefined;
+      ctx?.close().catch(() => {});
+    }
+  }, delayMs);
+}
+
 function prepareTimerBell() {
-  if (timer.endsAt === null || !remainingTime()) return;
-  toneContext ??= new AudioContext();
+  if (isWindows && desktopWindow.playSystemAlarm) return;
+  if (timer.endsAt === null) return;
+  const remainingMs = remainingTime();
+  if (!remainingMs || remainingMs > BELL_WARM_LEAD_MS) return;
+  if (!toneContext || toneContext.state === 'closed') toneContext = new AudioContext();
   toneContext.resume().catch(() => {});
 }
 
 function syncTimerBell(bellPlaying = false) {
   clearTimeout(bellSetupTimeout);
-  clearTimeout(bellSuspendTimeout);
+  bellSetupTimeout = undefined;
+  if (isWindows && desktopWindow.playSystemAlarm) {
+    if (toneContext) scheduleBellSuspend(600);
+    return;
+  }
   if (timer.endsAt !== null) {
-    // Defer the first device open past the ring animation, also on a restored countdown.
-    if (toneContext || remainingTime() < 1000) prepareTimerBell();
-    else bellSetupTimeout = setTimeout(prepareTimerBell, 400);
+    const remainingMs = remainingTime();
+    if (!remainingMs) return;
+    if (remainingMs <= BELL_WARM_LEAD_MS) {
+      clearTimeout(bellSuspendTimeout);
+      bellSuspendTimeout = undefined;
+      prepareTimerBell();
+    } else {
+      bellSetupTimeout = setTimeout(prepareTimerBell, Math.max(0, remainingMs - BELL_WARM_LEAD_MS));
+      if (toneContext && toneContext.state === 'running') {
+        scheduleBellSuspend(bellPlaying ? BELL_SUSPEND_DELAY_MS : 600);
+      }
+    }
   } else if (toneContext) {
     // Allow the Apple glass chime tail to finish before releasing the audio device.
-    bellSuspendTimeout = setTimeout(() => {
-      if (timer.endsAt === null) toneContext?.suspend().catch(() => {});
-    }, bellPlaying ? 2200 : 600);
+    scheduleBellSuspend(bellPlaying ? BELL_SUSPEND_DELAY_MS : 600);
   }
 }
 
@@ -1801,12 +2433,15 @@ function scheduleBellChime(ctx) {
     },
   ];
 
+  let longestOsc;
+  let longestEnd = -1;
   for (const { freq, offset, decay, attack, harmonics } of voices) {
     const at = start + offset;
     for (const { ratio, peak, decayScale } of harmonics) {
       const osc = ctx.createOscillator();
       const gain = ctx.createGain();
       const dur = Math.max(0.18, decay * decayScale);
+      const stopAt = at + dur + 0.04;
       osc.type = 'sine';
       osc.frequency.value = freq * ratio;
       gain.gain.setValueAtTime(0.0001, at);
@@ -1814,19 +2449,35 @@ function scheduleBellChime(ctx) {
       gain.gain.exponentialRampToValueAtTime(0.0008, at + dur);
       osc.connect(gain).connect(filter);
       osc.start(at);
-      osc.stop(at + dur + 0.04);
+      osc.stop(stopAt);
+      if (stopAt > longestEnd) {
+        longestEnd = stopAt;
+        longestOsc = osc;
+      }
     }
+  }
+  if (longestOsc) {
+    longestOsc.onended = () => {
+      filter.disconnect();
+      master.disconnect();
+    };
   }
 }
 
 function playTimerBell() {
-  // Use Chromium Web Audio (direct WASAPI) for both visible and hidden states so sound is
-  // instant (zero process-spawn/compile lag) and 100% identical, falling back to native WAV only on failure.
+  clearTimeout(bellSuspendTimeout);
+  bellSuspendTimeout = undefined;
+  // On Windows, prefer the preloaded native chime so Chromium's AudioService never spawns.
+  if (isWindows && desktopWindow.playSystemAlarm) {
+    desktopWindow.playSystemAlarm();
+    return;
+  }
   try {
-    toneContext ??= new AudioContext();
+    if (!toneContext || toneContext.state === 'closed') toneContext = new AudioContext();
     const ctx = toneContext;
     if (ctx.state === 'running') {
       scheduleBellChime(ctx);
+      scheduleBellSuspend(BELL_SUSPEND_DELAY_MS);
       desktopWindow.ackAlarmPlayed?.();
       return;
     }
@@ -1837,11 +2488,15 @@ function playTimerBell() {
       desktopWindow.playSystemAlarm?.();
     }, 150);
     ctx.resume().then(() => {
-      if (settled) return;
+      if (settled) {
+        scheduleBellSuspend(600);
+        return;
+      }
       settled = true;
       clearTimeout(fallback);
       if (ctx.state === 'running') {
         scheduleBellChime(ctx);
+        scheduleBellSuspend(BELL_SUSPEND_DELAY_MS);
         desktopWindow.ackAlarmPlayed?.();
       } else {
         desktopWindow.playSystemAlarm?.();
@@ -1918,8 +2573,9 @@ const HORIZON_FS = `
     // Living optical caustics — subtle warm-pearl to cool-silver refraction drift.
     vec2 rel = px - u_boxCenter;
     float angle = atan(rel.y, rel.x);
-    float caustic = 0.5 + 0.5 * sin(angle * 2.0 - t * 2.6 + rel.x * 0.012);
-    float shimmer = 0.5 + 0.5 * cos(angle * 3.0 + t * 2.1 - rel.y * 0.014);
+    float swirl = u_reduced > 0.5 ? 0.0 : 1.0;
+    float caustic = 0.5 + 0.5 * sin(angle * 2.0 - t * 2.6 * swirl + rel.x * 0.012);
+    float shimmer = 0.5 + 0.5 * cos(angle * 3.0 + t * 2.1 * swirl - rel.y * 0.014);
 
     vec3 pureWhite = vec3(1.0, 1.0, 1.0);
     vec3 coolPearl = vec3(0.79, 0.88, 1.0);
@@ -1978,7 +2634,8 @@ const HORIZON_FS = `
     float fadeL = mix(1.0, smoothstep(0.0, 64.0, px.x), u_edgeFadeLR.x);
     float fadeR = mix(1.0, smoothstep(0.0, 64.0, cssRes.x - px.x), u_edgeFadeLR.y);
     float fadeB = smoothstep(0.0, 56.0, cssRes.y - px.y);
-    radiance *= fadeL * fadeR * fadeB;
+    float tailFade = 1.0 - smoothstep(1.52, 1.85, t);
+    radiance *= fadeL * fadeR * fadeB * tailFade;
 
     // Soft filmic shoulder (1 - exp(-x)) for natural optical roll-off without clipping.
     float alpha = 1.0 - exp(-radiance * 1.18);
@@ -1994,14 +2651,70 @@ const HORIZON_FS = `
 
 let horizonGl = null;
 let horizonFrame;
+let horizonContextLostBound = false;
+let horizonNeedsNewCanvas = false;
 let waveStartedAt = 0;
 
+function replaceHorizonCanvas() {
+  if (!completionWave || !completionWave.parentNode) return completionWave;
+  const next = document.createElement('canvas');
+  next.className = completionWave.className;
+  next.id = completionWave.id;
+  next.setAttribute('aria-hidden', 'true');
+  next.width = 1;
+  next.height = 1;
+  completionWave.replaceWith(next);
+  completionWave = next;
+  horizonContextLostBound = false;
+  horizonNeedsNewCanvas = false;
+  return next;
+}
+
+function releaseHorizonBuffer() {
+  if (!completionWave) return;
+  if (horizonGl) {
+    const { gl } = horizonGl;
+    if (!gl.isContextLost()) {
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.getExtension('WEBGL_lose_context')?.loseContext();
+    }
+    horizonGl = null;
+    horizonNeedsNewCanvas = true;
+  }
+  if (completionWave.width !== 1 || completionWave.height !== 1) {
+    completionWave.width = 1;
+    completionWave.height = 1;
+  }
+  completionWave.removeAttribute('data-active');
+}
+
 function ensureHorizonGl() {
-  if (horizonGl || !completionWave) return horizonGl;
+  if (!completionWave) return null;
+  if (horizonGl && !horizonGl.gl.isContextLost()) return horizonGl;
+  if (horizonGl || horizonNeedsNewCanvas) {
+    horizonGl = null;
+    replaceHorizonCanvas();
+  }
+  if (!horizonContextLostBound) {
+    horizonContextLostBound = true;
+    const canvas = completionWave;
+    canvas.addEventListener('webglcontextlost', (event) => {
+      event.preventDefault();
+      if (completionWave === canvas) {
+        horizonGl = null;
+        horizonNeedsNewCanvas = true;
+      }
+    });
+  }
   const gl = completionWave.getContext('webgl', {
     alpha: true,
     premultipliedAlpha: true,
-    antialias: true,
+    antialias: false,
+    depth: false,
+    stencil: false,
+    preserveDrawingBuffer: false,
+    powerPreference: 'low-power',
   });
   if (!gl) return null;
   const compile = (type, src) => {
@@ -2054,12 +2767,16 @@ function playCompletionWave(fromHidden = false) {
   }
 
   const ctx = ensureHorizonGl();
-  if (!ctx) return;
+  if (!ctx) {
+    releaseHorizonBuffer();
+    return;
+  }
 
   const hiddenMode = fromHidden || !islandVisible;
-  const align = document.body.dataset.align || 'center';
+  let measuredAlign = document.body.dataset.align || 'center';
+  let measuredExpanded = wantsExpanded;
   const offsetX = parseFloat(hoverZone.style.getPropertyValue('--custom-offset-x')) || 0;
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = 1;
   const width = Math.max(1, Math.round(window.innerWidth * dpr));
   const height = Math.max(1, Math.round(window.innerHeight * dpr));
   if (completionWave.width !== width || completionWave.height !== height) {
@@ -2074,11 +2791,14 @@ function playCompletionWave(fromHidden = false) {
   let halfH = 16;
   let radius = 16;
 
-  if (hiddenMode) {
-    if (align === 'left') cx = 12 + halfW;
-    else if (align === 'right') cx = window.innerWidth - 12 - halfW;
-    cy = 0;
-  } else {
+  const measureBox = () => {
+    if (hiddenMode) {
+      cx = window.innerWidth / 2 + offsetX;
+      if (measuredAlign === 'left') cx = 12 + halfW;
+      else if (measuredAlign === 'right') cx = window.innerWidth - 12 - halfW;
+      cy = 0;
+      return;
+    }
     const rect = island.getBoundingClientRect();
     if (rect.width > 0 && rect.height > 0) {
       cx = rect.left + rect.width / 2;
@@ -2087,24 +2807,39 @@ function playCompletionWave(fromHidden = false) {
       halfH = rect.height / 2;
       radius = wantsExpanded ? 23 : Math.min(19, halfH);
     }
-  }
+  };
+  measureBox();
 
   completionWave.dataset.hidden = String(hiddenMode);
   completionWave.setAttribute('data-active', '');
 
-  const fadeL = align === 'left' ? 0.0 : 1.0;
-  const fadeR = align === 'right' ? 0.0 : 1.0;
+  let fadeL = measuredAlign === 'left' ? 0.0 : 1.0;
+  let fadeR = measuredAlign === 'right' ? 0.0 : 1.0;
   const startMs = performance.now();
   const durationSec = 1.85;
   const draw = (ts) => {
-    const elapsed = (ts - startMs) / 1000;
     const { gl, u } = ctx;
-    gl.clearColor(0, 0, 0, 0);
-    gl.clear(gl.COLOR_BUFFER_BIT);
+    if (gl.isContextLost()) {
+      horizonFrame = undefined;
+      horizonGl = null;
+      releaseHorizonBuffer();
+      return;
+    }
+    const elapsed = (ts - startMs) / 1000;
     if (elapsed >= durationSec) {
       horizonFrame = undefined;
-      completionWave.removeAttribute('data-active');
+      releaseHorizonBuffer();
       return;
+    }
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    const currentAlign = document.body.dataset.align || 'center';
+    if (!hiddenMode && (wantsExpanded !== measuredExpanded || currentAlign !== measuredAlign)) {
+      measuredExpanded = wantsExpanded;
+      measuredAlign = currentAlign;
+      fadeL = measuredAlign === 'left' ? 0.0 : 1.0;
+      fadeR = measuredAlign === 'right' ? 0.0 : 1.0;
+      measureBox();
     }
     gl.uniform2f(u.res, width, height);
     gl.uniform1f(u.dpr, dpr);
@@ -2123,37 +2858,47 @@ function playCompletionWave(fromHidden = false) {
 
 function pulseIslandBorder() {
   if (!islandVisible || reducedMotion.matches) return;
-  const timing = { duration: 1150, easing: 'cubic-bezier(0.22, 1, 0.36, 1)' };
+  const baseBorder = getComputedStyle(island).borderColor || (wantsExpanded ? '#303031' : '#282828');
+  const timing = { duration: 1050, easing: EASE_OUT };
   island.animate([
-    { scale: 1, borderColor: 'rgba(255, 255, 255, 0.11)', boxShadow: '0 4px 10px #0008' },
-    { scale: 1.012, borderColor: '#9fb4d0', boxShadow: '0 5px 18px #d8e8ff20, 0 0 0 1px #ffffff24', offset: 0.14 },
-    { scale: 1.02, borderColor: '#dce8f8', boxShadow: '0 6px 26px #dcecff32, 0 0 0 1px #ffffff42', offset: 0.28 },
-    { scale: 0.998, borderColor: '#4c5664', boxShadow: '0 4px 12px #0009', offset: 0.62 },
-    { scale: 1, borderColor: 'rgba(255, 255, 255, 0.11)', boxShadow: '0 4px 10px #0008' },
+    { scale: 1, borderColor: baseBorder },
+    { scale: 1.012, borderColor: '#9fb4d0', offset: 0.14 },
+    { scale: 1.02, borderColor: '#dce8f8', offset: 0.28 },
+    { scale: 0.998, borderColor: '#4c5664', offset: 0.62 },
+    { scale: 1, borderColor: baseBorder },
   ], timing);
+  const scaleFrames = [
+    { scale: 1 },
+    { scale: 1.012, offset: 0.14 },
+    { scale: 1.02, offset: 0.28 },
+    { scale: 0.998, offset: 0.62 },
+    { scale: 1 },
+  ];
   if (!wantsExpanded && pillTimerState !== 'idle') {
-    pillTimer.animate([
-      { scale: 1 },
-      { scale: 1.012, offset: 0.14 },
-      { scale: 1.02, offset: 0.28 },
-      { scale: 0.998, offset: 0.62 },
-      { scale: 1 },
-    ], timing);
+    pillTimer.animate(scaleFrames, timing);
+  }
+  if (!wantsExpanded && compactBrowser.dataset.visible === 'true') {
+    compactBrowser.animate(scaleFrames, timing);
   }
 }
 
 function settleTimer(skipBell = false) {
   const remainingMs = remainingTime();
   if (timer.endsAt !== null && remainingMs === 0) {
+    const isStale = Date.now() - timer.endsAt > STALE_TIMER_GRACE_MS;
     clearTimeout(timerTimeout);
     timerTimeout = undefined;
     timer = { ...timer, remainingMs: 0, endsAt: null };
     if (timer.mode === 'focus' && completedSessions < sessionTarget) completedSessions++;
     saveTimer();
-    if (!skipBell) playTimerBell();
-    syncTimerBell(true);
-    playCompletionWave(!islandVisible);
-    pulseIslandBorder();
+    if (isStale) {
+      syncTimerBell(false);
+    } else {
+      if (!skipBell) playTimerBell();
+      syncTimerBell(!skipBell);
+      playCompletionWave(!islandVisible);
+      pulseIslandBorder();
+    }
   }
   return remainingMs;
 }
@@ -2166,8 +2911,7 @@ let lastSessionPipsSig = '';
 
 function renderSessionPips(running) {
   const current = running && timer.mode === 'focus' ? completedSessions : -1;
-  const target = editorOpener === sessionPipsEl && focusValue.validity.valid
-    ? focusValue.valueAsNumber : sessionTarget;
+  const target = sessionTarget;
   const sig = `${completedSessions}|${current}|${target}`;
   if (lastSessionPipsSig === sig) return;
   lastSessionPipsSig = sig;
@@ -2192,6 +2936,13 @@ function scheduleTimerTick(remainingMs) {
     ? remainingMs + 1200
     : (countdownVisible ? (remainingMs % 1000 || 1000) : remainingMs) + 8;
   timerTimeout = setTimeout(updateTimer, delay);
+}
+
+function syncFocusSubline() {
+  const hasStatus = Boolean(focusStatus.textContent);
+  const hasTask = Boolean(focusTask?.querySelector('span')?.textContent);
+  focusStatus.dataset.visible = String(hasStatus);
+  if (focusTask) focusTask.dataset.visible = String(!hasStatus && hasTask);
 }
 
 function updateTimer(skipBell = false) {
@@ -2219,39 +2970,57 @@ function updateTimer(skipBell = false) {
   }
   focusReset.dataset.hidden = String(isIdle);
   focusReset.disabled = isIdle;
-  focusProgressFill.style.transform = `scaleX(${Math.max(0, Math.min(1, frac)).toFixed(4)})`;
+
+  const elapsedMs = Math.max(0, Math.min(duration, duration - remainingMs));
+  if (running && duration > 0 && isFocusPanelVisible() && !reducedMotion.matches) {
+    if (focusProgressMotion?.effect.getTiming().duration !== duration) {
+      focusProgressMotion?.cancel();
+      focusProgressMotion = focusProgressFill.animate([
+        { transform: 'scaleX(1)' },
+        { transform: 'scaleX(0)' },
+      ], { duration, fill: 'forwards' });
+      focusProgressMotion.currentTime = elapsedMs;
+    } else if (Math.abs(focusProgressMotion.currentTime - elapsedMs) > 60) {
+      focusProgressMotion.currentTime = elapsedMs;
+    }
+  } else {
+    stopFocusProgressMotion(false);
+    focusProgressFill.style.transform = `scaleX(${Math.max(0, Math.min(1, frac)).toFixed(4)})`;
+  }
 
   renderSessionPips(running);
 
   const status = complete ? `${timer.mode === 'focus' ? 'Focus' : 'Break'} complete` : '';
   if (focusStatus.textContent !== status) focusStatus.textContent = status;
-  focusStatus.hidden = !status;
+  syncFocusSubline();
 
   const prevState = pillTimerState;
   const nextState = isIdle ? 'idle' : complete ? 'complete' : running ? 'running' : 'paused';
   const stateChanged = nextState !== prevState;
-  const modeChanged = timer.mode !== lastPillRingMode;
   pillTimerState = nextState;
-  lastPillRingMode = timer.mode;
   if (pillTimer.dataset.state !== nextState) pillTimer.dataset.state = nextState;
   if (pillTimer.dataset.mode !== timer.mode) pillTimer.dataset.mode = timer.mode;
 
-  const elapsedProgress = complete ? 1 : isIdle ? 0 : Math.max(0, Math.min(1, 1 - frac));
-  const visualProgress = complete
-    ? 1
-    : isIdle
-      ? 0
-      : (timer.mode === 'focus' ? Math.max(0.002, elapsedProgress) : elapsedProgress);
-
   if (nextState !== 'idle') {
-    syncPillTimerGeometry();
-    const snap = stateChanged || modeChanged || prevState === 'idle' || prevState === 'complete'
-      || visualProgress < lastPillRingProgress;
-    setPillTimerProgress(visualProgress, snap);
-  } else if (stateChanged) {
-    setPillTimerProgress(0, true);
+    clearTimeout(pillRingIdleResetTimeout);
+    pillRingIdleResetTimeout = undefined;
+    if (stateChanged || !lastPillRingW) syncPillTimerGeometry();
+    updatePillRingFlow(running, complete, isIdle, duration, remainingMs, frac);
+  } else {
+    stopPillTimerMotion();
+    if (stateChanged) {
+      // Freeze the arc at its last position while .pill-timer fades out, then clear silently.
+      clearTimeout(pillRingIdleResetTimeout);
+      if (reducedMotion.matches || !islandVisible || wantsExpanded) {
+        setPillTimerProgress(0);
+      } else {
+        pillRingIdleResetTimeout = setTimeout(() => {
+          pillRingIdleResetTimeout = undefined;
+          if (pillTimerState === 'idle') setPillTimerProgress(0);
+        }, 135);
+      }
+    }
   }
-  lastPillRingProgress = visualProgress;
 
   const targetClockTab = isIdle ? 'calendar' : 'focus';
   if (compactTime.dataset.tab !== targetClockTab) compactTime.dataset.tab = targetClockTab;
@@ -2264,8 +3033,10 @@ function updateTimer(skipBell = false) {
         ? `${status}, ${completedSessions} of ${sessionTarget} sessions`
         : `${timer.mode === 'break' ? 'Break' : 'Focus'}, ${countdown}`;
   if (nextTimerLabel !== compactTimerLabel) {
+    const layoutChanged = Boolean(compactTimerLabel) !== Boolean(nextTimerLabel);
     compactTimerLabel = nextTimerLabel;
-    updateCompactDetails();
+    if (layoutChanged) updateCompactDetails();
+    else updateCompactAriaLabel();
   }
 
   for (const button of modeButtons) {
@@ -2284,102 +3055,266 @@ function resetTimer(mode = timer.mode) {
   updateTimer();
 }
 
-function syncFocusEditor() {
-  const sessions = editorOpener === sessionPipsEl;
-  const value = focusValue.valueAsNumber;
-  const max = Number(focusValue.max);
-  const valid = focusValue.validity.valid;
-  focusDec.disabled = value <= 1;
-  focusInc.disabled = value >= max;
-  focusSave.disabled = !valid;
-  focusValue.setAttribute('aria-invalid', String(!valid));
-  focusUnit.textContent = sessions ? (value === 1 ? 'session' : 'sessions') : 'min';
-  if (!valid) {
-    focusHint.textContent = `Enter a whole number from 1 to ${max}`;
-  } else if (sessions) {
-    focusHint.textContent = `Session target · 1 to ${max}`;
+function parseTimeInput(raw, mode) {
+  const text = raw.trim();
+  if (!text) return null;
+  let seconds;
+  if (text.includes(':')) {
+    const [mPart, sPart, ...rest] = text.split(':');
+    if (rest.length > 0) return null;
+    if (mPart !== '' && !/^\d+$/.test(mPart)) return null;
+    if (sPart !== '' && !/^\d+$/.test(sPart)) return null;
+    if (mPart === '' && sPart === '') return null;
+    const mins = mPart ? Number.parseInt(mPart, 10) : 0;
+    const secs = sPart ? Number.parseInt(sPart, 10) : 0;
+    seconds = mins * 60 + secs;
+  } else if (/^\d+$/.test(text)) {
+    seconds = Number.parseInt(text, 10) * 60;
   } else {
-    const willReset = value !== durationMinutes[timer.mode] && focusPanel.dataset.idle === 'false';
-    focusHint.textContent = willReset ? 'Saving resets the current timer' : `1 to ${max} minutes`;
+    return null;
   }
-  if (sessions) renderSessionPips(timer.endsAt !== null);
+  if (!Number.isFinite(seconds) || seconds <= 0) return null;
+  return Math.min(durationLimitSeconds[mode], seconds);
 }
 
-function closeFocusEditor(restoreFocus = false) {
-  if (!editorOpener) return;
-  const opener = editorOpener;
-  editorOpener = undefined;
-  focusEditor.hidden = true;
-  focusMain.hidden = false;
-  if (opener === sessionPipsEl) {
-    sessionPipsEl.setAttribute('aria-expanded', 'false');
+function saveDurations() {
+  writeSaved(durationKey, JSON.stringify({
+    focus: Math.max(1, Math.round(durationSeconds.focus / 60)),
+    break: Math.max(1, Math.round(durationSeconds.break / 60)),
+    focusSeconds: durationSeconds.focus,
+    breakSeconds: durationSeconds.break,
+  }));
+}
+
+function openTimeEditor() {
+  if (timeEditing) return;
+  closeFocusEditor();
+  timeEditing = true;
+  focusTimeInput.value = durationText(durationSeconds[timer.mode]).padStart(5, '0');
+  focusTimeInput.setAttribute('aria-label', `${timer.mode} duration`);
+  editDuration.dataset.visible = 'false';
+  editDuration.inert = true;
+  focusTimeInput.dataset.visible = 'true';
+  focusTimeInput.inert = false;
+  focusTimeInput.focus({ preventScroll: true });
+  focusTimeInput.select();
+}
+
+function closeTimeEditor({ commit = false, restoreFocus = false } = {}) {
+  if (!timeEditing) return;
+  timeEditing = false;
+  const raw = focusTimeInput.value;
+  focusTimeInput.dataset.visible = 'false';
+  focusTimeInput.inert = true;
+  editDuration.dataset.visible = 'true';
+  editDuration.inert = false;
+  if (commit) {
+    const seconds = parseTimeInput(raw, timer.mode);
+    if (seconds !== null && seconds !== durationSeconds[timer.mode]) {
+      durationSeconds[timer.mode] = seconds;
+      saveDurations();
+      resetTimer();
+    }
+  }
+  if (restoreFocus) editDuration.focus({ preventScroll: true });
+}
+
+editDuration.addEventListener('click', openTimeEditor);
+focusTimeInput.addEventListener('input', () => {
+  const cleaned = focusTimeInput.value.replace(/[^\d:]/g, '');
+  const parts = cleaned.split(':');
+  const normalized = parts.length > 1
+    ? `${parts[0].slice(0, 3)}:${parts.slice(1).join('').slice(0, 2)}`
+    : parts[0].slice(0, 3);
+  if (focusTimeInput.value !== normalized) focusTimeInput.value = normalized;
+});
+focusTimeInput.addEventListener('keydown', (event) => {
+  if (event.isComposing) return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeTimeEditor({ commit: true, restoreFocus: true });
+  } else if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeTimeEditor({ commit: false, restoreFocus: true });
+  }
+});
+focusTimeInput.addEventListener('blur', () => closeTimeEditor({ commit: true }));
+
+function cancelStepperMorph() {
+  for (const anim of stepperMorphAnims) anim.cancel();
+  stepperMorphAnims = [];
+}
+
+function animateSessionStepper(opening) {
+  if (reducedMotion.matches || !isFocusPanelVisible()) return;
+  const pipsRect = sessionPipsEl.getBoundingClientRect();
+  const stepperRect = sessionStepper.getBoundingClientRect();
+  if (!pipsRect.width || !stepperRect.width) return;
+
+  const dx = (pipsRect.left + pipsRect.width / 2) - (stepperRect.left + stepperRect.width / 2);
+  const dy = (pipsRect.top + pipsRect.height / 2) - (stepperRect.top + stepperRect.height / 2);
+  const scaleX = Math.max(0.35, Math.min(1.6, pipsRect.width / stepperRect.width));
+  const scaleY = Math.max(0.5, Math.min(1.4, pipsRect.height / stepperRect.height));
+  const invScaleX = Math.max(0.6, Math.min(1.8, stepperRect.width / pipsRect.width));
+  const invScaleY = Math.max(0.7, Math.min(1.3, stepperRect.height / pipsRect.height));
+  const clearOpacity = sessionClear.disabled ? 0.55 : 1;
+
+  if (opening) {
+    const stepperAnim = sessionStepper.animate([
+      { opacity: 0, transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})` },
+      { opacity: 1, offset: 0.45 },
+      { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1, 1)' },
+    ], { duration: 200, easing: EASE_MORPH });
+
+    const pipsAnim = sessionPipsEl.animate([
+      { visibility: 'visible', opacity: 1, transform: 'translate3d(0, 0, 0) scale(1, 1)' },
+      { visibility: 'visible', opacity: 0, offset: 0.55 },
+      { visibility: 'visible', opacity: 0, transform: `translate3d(${-dx * 0.65}px, ${-dy * 0.65}px, 0) scale(${invScaleX}, ${invScaleY})` },
+    ], { duration: 165, easing: EASE_MORPH });
+
+    const clearAnim = sessionClear.animate([
+      { visibility: 'visible', opacity: clearOpacity, transform: 'scale(1)' },
+      { visibility: 'visible', opacity: 0, transform: 'scale(0.86)' },
+    ], { duration: 120, easing: EASE_EXIT });
+
+    stepperMorphAnims = [stepperAnim, pipsAnim, clearAnim];
+    stepperAnim.onfinish = () => {
+      if (stepperMorphAnims[0] === stepperAnim) stepperMorphAnims = [];
+    };
+  } else {
+    const stepperAnim = sessionStepper.animate([
+      { visibility: 'visible', opacity: 1, transform: 'translate3d(0, 0, 0) scale(1, 1)' },
+      { visibility: 'visible', opacity: 0, offset: 0.65 },
+      { visibility: 'visible', opacity: 0, transform: `translate3d(${dx}px, ${dy}px, 0) scale(${scaleX}, ${scaleY})` },
+    ], { duration: 165, easing: EASE_MORPH });
+
+    const pipsAnim = sessionPipsEl.animate([
+      { opacity: 0, transform: `translate3d(${-dx * 0.65}px, ${-dy * 0.65}px, 0) scale(${invScaleX}, ${invScaleY})` },
+      { opacity: 1, offset: 0.5 },
+      { opacity: 1, transform: 'translate3d(0, 0, 0) scale(1, 1)' },
+    ], { duration: 185, easing: EASE_MORPH });
+
+    const clearAnim = sessionClear.animate([
+      { opacity: 0, transform: 'scale(0.88)' },
+      { opacity: clearOpacity, transform: 'scale(1)' },
+    ], { duration: 155, delay: 25, easing: EASE_OUT, fill: 'backwards' });
+
+    stepperMorphAnims = [stepperAnim, pipsAnim, clearAnim];
+    pipsAnim.onfinish = () => {
+      if (stepperMorphAnims[1] === pipsAnim) stepperMorphAnims = [];
+    };
+  }
+}
+
+function syncSessionStepper() {
+  const value = draftSessionTarget;
+  sessionStepperValue.textContent = String(value);
+  const atMin = value <= 1;
+  const atMax = value >= maxSessions;
+  if (atMin && document.activeElement === sessionDec) {
+    sessionStepper.focus({ preventScroll: true });
+  } else if (atMax && document.activeElement === sessionInc) {
+    sessionStepper.focus({ preventScroll: true });
+  }
+  sessionDec.disabled = atMin;
+  sessionInc.disabled = atMax;
+}
+
+function onStepperOutsidePointerDown(event) {
+  if (!stepperOpen) return;
+  if (sessionStepper.contains(event.target)) return;
+  closeFocusEditor({ commit: true });
+}
+
+function closeFocusEditor({ commit = true, restoreFocus = false } = {}) {
+  if (!stepperOpen) return;
+  cancelStepperMorph();
+  stepperOpen = false;
+  document.removeEventListener('pointerdown', onStepperOutsidePointerDown, true);
+  if (commit && sessionTarget !== draftSessionTarget) {
+    sessionTarget = draftSessionTarget;
+    saveTimer();
+    updateTimer();
+  } else {
+    draftSessionTarget = sessionTarget;
     renderSessionPips(timer.endsAt !== null);
   }
-  if (restoreFocus) opener.focus({ preventScroll: true });
+  focusHeaderRight.dataset.editing = 'false';
+  sessionSummary.inert = false;
+  sessionPipsEl.setAttribute('aria-expanded', 'false');
+  sessionStepper.dataset.visible = 'false';
+  sessionStepper.inert = true;
+  animateSessionStepper(false);
+  if (restoreFocus) sessionPipsEl.focus({ preventScroll: true });
 }
 
-function openFocusEditor(opener) {
-  if (editorOpener === opener) {
-    closeFocusEditor(true);
+function openFocusEditor() {
+  closeTimeEditor();
+  if (stepperOpen) return;
+  cancelStepperMorph();
+  stepperOpen = true;
+  draftSessionTarget = sessionTarget;
+  syncSessionStepper();
+  focusHeaderRight.dataset.editing = 'true';
+  sessionSummary.inert = true;
+  sessionPipsEl.setAttribute('aria-expanded', 'true');
+  sessionStepper.dataset.visible = 'true';
+  sessionStepper.inert = false;
+  document.addEventListener('pointerdown', onStepperOutsidePointerDown, true);
+  animateSessionStepper(true);
+  sessionStepper.focus({ preventScroll: true });
+}
+
+function setDraftSessionTarget(value) {
+  const next = Math.min(maxSessions, Math.max(1, value));
+  if (draftSessionTarget === next) return;
+  draftSessionTarget = next;
+  syncSessionStepper();
+}
+
+sessionPipsEl.addEventListener('click', openFocusEditor);
+sessionDec.addEventListener('click', () => setDraftSessionTarget(draftSessionTarget - 1));
+sessionInc.addEventListener('click', () => setDraftSessionTarget(draftSessionTarget + 1));
+sessionStepper.addEventListener('keydown', (event) => {
+  if (event.isComposing) return;
+  if (event.key === 'Enter') {
+    if (event.target !== sessionStepper) return;
+    event.preventDefault();
+    event.stopPropagation();
+    closeFocusEditor({ commit: true, restoreFocus: true });
     return;
   }
-  editorOpener = opener;
-  const sessions = opener === sessionPipsEl;
-  const label = sessions ? 'session target' : `${timer.mode} duration`;
-  sessionPipsEl.setAttribute('aria-expanded', String(sessions));
-  focusValue.max = sessions ? maxSessions : durationLimit[timer.mode];
-  focusValue.value = sessions ? sessionTarget : durationMinutes[timer.mode];
-  focusValue.setAttribute('aria-label', sessions ? 'Session target' : `${timer.mode} minutes`);
-  focusDec.setAttribute('aria-label', `Decrease ${label}`);
-  focusInc.setAttribute('aria-label', `Increase ${label}`);
-  focusSave.setAttribute('aria-label', `Save ${label}`);
-  syncFocusEditor();
-  focusMain.hidden = true;
-  focusEditor.hidden = false;
-  focusValue.focus({ preventScroll: true });
-  focusValue.select();
-}
-
-editDuration.addEventListener('click', () => openFocusEditor(editDuration));
-sessionPipsEl.addEventListener('click', () => openFocusEditor(sessionPipsEl));
-focusValue.addEventListener('input', syncFocusEditor);
-focusEditor.addEventListener('submit', (event) => {
-  event.preventDefault();
-  if (!editorOpener || !focusValue.validity.valid) return;
-  const value = focusValue.valueAsNumber;
-  if (editorOpener === sessionPipsEl) {
-    if (sessionTarget !== value) {
-      sessionTarget = value;
-      saveTimer();
-      updateTimer();
-    }
-  } else if (value !== durationMinutes[timer.mode]) {
-    durationMinutes[timer.mode] = value;
-    localStorage.setItem(durationKey, JSON.stringify(durationMinutes));
-    resetTimer();
+  if (event.key === 'Escape') {
+    event.preventDefault();
+    event.stopPropagation();
+    closeFocusEditor({ commit: false, restoreFocus: true });
+    return;
   }
-  closeFocusEditor(true);
+  let next;
+  if (event.key === 'ArrowRight' || event.key === 'ArrowUp') next = draftSessionTarget + 1;
+  else if (event.key === 'ArrowLeft' || event.key === 'ArrowDown') next = draftSessionTarget - 1;
+  else if (event.key === 'Home') next = 1;
+  else if (event.key === 'End') next = maxSessions;
+  else return;
+  event.preventDefault();
+  setDraftSessionTarget(next);
+});
+sessionStepper.addEventListener('wheel', (event) => {
+  event.preventDefault();
+  setDraftSessionTarget(draftSessionTarget - Math.sign(event.deltaY));
+}, { passive: false });
+sessionStepper.addEventListener('focusout', (event) => {
+  if (!stepperOpen) return;
+  const next = event.relatedTarget;
+  if (!next) return;
+  if (sessionStepper.contains(next) || sessionPipsEl.contains(next)) return;
+  closeFocusEditor({ commit: true });
 });
 
-byId('focus-cancel').addEventListener('click', () => closeFocusEditor(true));
-
-function stepFocusValue(direction, fine) {
-  const sessions = editorOpener === sessionPipsEl;
-  const step = !sessions && timer.mode === 'focus' && !fine ? 5 : 1;
-  const saved = sessions ? sessionTarget : durationMinutes[timer.mode];
-  const value = focusValue.validity.valid ? focusValue.valueAsNumber : saved;
-  focusValue.value = Math.min(Number(focusValue.max), Math.max(1, value + direction * step));
-  syncFocusEditor();
-}
-
-focusDec.addEventListener('click', (event) => stepFocusValue(-1, event.shiftKey));
-focusInc.addEventListener('click', (event) => stepFocusValue(1, event.shiftKey));
-focusEditor.querySelector('.focus-stepper').addEventListener('wheel', (event) => {
-  event.preventDefault();
-  stepFocusValue(-Math.sign(event.deltaY), event.shiftKey);
-}, { passive: false });
-
 sessionClear.addEventListener('click', (event) => {
+  closeFocusEditor({ commit: true });
   settleTimer();
   if (completedSessions !== 0) {
     completedSessions = 0;
@@ -2391,8 +3326,19 @@ sessionClear.addEventListener('click', (event) => {
 
 for (const button of modeButtons) {
   button.addEventListener('click', (event) => {
+    closeTimeEditor();
     closeFocusEditor();
-    if (timer.mode !== button.dataset.mode) resetTimer(button.dataset.mode);
+    if (timer.mode !== button.dataset.mode) {
+      const direction = button.dataset.mode === 'break' ? 1 : -1;
+      resetTimer(button.dataset.mode);
+      if (isFocusPanelVisible() && !reducedMotion.matches) {
+        focusModeMotion?.cancel();
+        focusModeMotion = focusTime.animate([
+          { opacity: 0.4, transform: `translate3d(0, ${direction * 4}px, 0)` },
+          { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+        ], { duration: 150, easing: EASE_OUT });
+      }
+    }
     if (event.detail > 0) button.blur();
   });
 }
@@ -2435,32 +3381,32 @@ let undoTimeout;
 const compactTasks = byId('compact-tasks');
 const compactTasksText = byId('compact-tasks-text');
 const todoPanel = byId('panel-todo');
+const todoHeading = todoPanel.querySelector('.todo-heading');
 const todoTabs = [byId('todo-open-tab'), byId('todo-done-tab')];
+const todoFormWrap = byId('todo-form-wrap');
 const todoForm = byId('todo-form');
 const todoScroll = byId('todo-entries');
 const todoList = byId('todo-list');
 const todoEmpty = byId('todo-empty');
 const todoInput = byId('todo-input');
-const islandStyles = getComputedStyle(document.documentElement);
-const baseIslandHeight = parseFloat(islandStyles.getPropertyValue('--expanded-height'));
-const maxTodoHeight = parseFloat(islandStyles.getPropertyValue('--todo-max-height'));
-const footerHeight = parseFloat(islandStyles.getPropertyValue('--footer-height'));
 let showDoneTasks = false;
-let todoHeight = baseIslandHeight;
-let todoShrinkTimeout;
+let todoListNudgeMotion;
 
 function updateTodoCount() {
   const open = tasks.filter((task) => !task.done).length;
   const activeTask = tasks.find((task) => !task.done && task.active);
   const count = showDoneTasks ? tasks.length - open : open;
   todoCount.textContent = count ? `${count} ${showDoneTasks ? 'done' : 'open'}` : '';
-  undoButton.hidden = deletedTask?.task.done !== showDoneTasks;
-  todoCount.hidden = !undoButton.hidden;
-  focusTask.hidden = !activeTask;
+  const showUndo = deletedTask?.task.done === showDoneTasks;
+  undoButton.dataset.visible = String(showUndo);
+  undoButton.inert = !showUndo;
+  todoCount.dataset.visible = String(!showUndo && Boolean(todoCount.textContent));
   focusTask.querySelector('span').textContent = activeTask?.text ?? '';
+  syncFocusSubline();
   todoEmpty.textContent = showDoneTasks ? 'No completed tasks' : 'No tasks in progress';
-  todoEmpty.hidden = count > 0;
-  compactTasks.hidden = !activeTask;
+  const hasVisibleRows = Boolean(todoList.querySelector('li'));
+  todoEmpty.dataset.visible = String(count === 0 && !hasVisibleRows);
+  setCompactSegmentVisible(compactTasks, Boolean(activeTask));
   compactTasksText.textContent = activeTask?.text ?? '';
   compactTasks.dataset.label = activeTask ? `Pinned task: ${activeTask.text}` : '';
   updateCompactDetails();
@@ -2501,28 +3447,45 @@ function visibleTodoContentHeight() {
   const items = todoList.querySelectorAll('li:not([data-leaving])');
   const count = Math.min(items.length, maxExpandedTasks);
   let height = 0;
-  for (let i = 0; i < count; i++) height += items[i].offsetHeight;
+  for (let i = 0; i < count; i++) {
+    height += Number(items[i].dataset.targetHeight) || items[i].offsetHeight;
+  }
   return height;
 }
 
-function updateTodoHeight(delayShrink = false) {
+function updateTodoHeight() {
   if (todoPanel.hidden) return;
-  const chromeHeight = todoScroll.offsetTop - todoPanel.offsetTop + 10;
+  const headingHeight = todoHeading.offsetHeight || 32;
+  const chromeHeight = 14 + headingHeight + (showDoneTasks ? 10 : 55) + 10;
   const required = chromeHeight + visibleTodoContentHeight() + footerHeight + 2;
   const target = Math.min(maxTodoHeight, Math.max(baseIslandHeight, required));
-  clearTimeout(todoShrinkTimeout);
-  todoShrinkTimeout = undefined;
   if (target === todoHeight) return;
-  const resize = () => {
-    todoShrinkTimeout = undefined;
-    todoHeight = target;
-    island.style.setProperty('--todo-height', `${target}px`);
-  };
-  if (target < todoHeight && delayShrink) todoShrinkTimeout = setTimeout(resize, 700);
-  else resize();
+  todoHeight = target;
+  island.style.setProperty('--todo-height', `${target}px`);
+  sendPointerRegion();
 }
 
-function setTodoStatus(done, focus = false) {
+function animateTaskRowEnter(row) {
+  if (reducedMotion.matches || !wantsExpanded || !islandVisible) return;
+  const targetHeight = row.offsetHeight;
+  row.dataset.targetHeight = String(targetHeight);
+  row.classList.add('task-arrival');
+  row.setAttribute('data-entering', '');
+  const enter = row.animate([
+    { height: '0px', opacity: 0, transform: 'translate3d(0, -4px, 0)' },
+    { height: `${targetHeight}px`, opacity: 1, transform: 'translate3d(0, 0, 0)' },
+  ], { duration: 190, easing: EASE_MORPH });
+  const finish = () => {
+    row.removeAttribute('data-entering');
+    delete row.dataset.targetHeight;
+  };
+  enter.onfinish = finish;
+  enter.oncancel = finish;
+  row.addEventListener('animationend', () => row.classList.remove('task-arrival'), { once: true });
+}
+
+function setTodoStatus(done, focus = false, animate = false) {
+  const direction = done ? 1 : -1;
   showDoneTasks = done;
   for (const [index, tab] of todoTabs.entries()) {
     const selected = Boolean(index) === done;
@@ -2531,25 +3494,34 @@ function setTodoStatus(done, focus = false) {
   }
   const activeTab = todoTabs[Number(done)];
   todoScroll.setAttribute('aria-labelledby', activeTab.id);
-  todoForm.hidden = done;
+  todoFormWrap.dataset.visible = String(!done);
+  todoFormWrap.inert = done;
   todoList.replaceChildren(...tasks.filter((task) => task.done === done).map(taskItem));
   todoScroll.scrollTop = 0;
   updateTodoCount();
   updateTodoHeight();
   updateTodoOverflow();
+  if (animate && wantsExpanded && islandVisible && !reducedMotion.matches && todoList.children.length) {
+    todoListNudgeMotion?.cancel();
+    todoListNudgeMotion = todoList.animate([
+      { opacity: 0.25, transform: `translate3d(${direction * 6}px, 0, 0)` },
+      { opacity: 1, transform: 'translate3d(0, 0, 0)' },
+    ], { duration: 150, easing: EASE_OUT });
+  }
   if (focus) activeTab.focus({ preventScroll: true });
 }
 
 function saveTasks() {
-  localStorage.setItem(todoKey, JSON.stringify(tasks));
+  writeSaved(todoKey, JSON.stringify(tasks));
   updateTodoCount();
 }
 
 function clearUndo() {
   clearTimeout(undoTimeout);
   deletedTask = undefined;
-  undoButton.hidden = true;
-  todoCount.hidden = false;
+  undoButton.dataset.visible = 'false';
+  undoButton.inert = true;
+  todoCount.dataset.visible = String(Boolean(todoCount.textContent));
 }
 
 undoButton.addEventListener('click', () => {
@@ -2561,34 +3533,51 @@ undoButton.addEventListener('click', () => {
   clearUndo();
   saveTasks();
   setTodoStatus(task.done);
-  todoList.children[tasks.filter((item) => item.done === task.done).indexOf(task)]?.scrollIntoView({ block: 'nearest' });
+  const restoredRow = todoList.children[tasks.filter((item) => item.done === task.done).indexOf(task)];
+  if (restoredRow) {
+    animateTaskRowEnter(restoredRow);
+    restoredRow.scrollIntoView({ block: 'nearest' });
+  }
 });
 
-function removeVisibleTask(item, focusSelector, moveFocus = false) {
+function removeVisibleTask(item, focusSelector, moveFocus = false, kind = 'delete') {
+  if (item.hasAttribute('data-leaving')) return;
   let nextItem = item.nextElementSibling;
   while (nextItem?.inert) nextItem = nextItem.nextElementSibling;
   if (!nextItem) {
     nextItem = item.previousElementSibling;
     while (nextItem?.inert) nextItem = nextItem.previousElementSibling;
   }
-  if (item.querySelector('input:checked') && !reducedMotion.matches && !showDoneTasks) {
+  if (!reducedMotion.matches && wantsExpanded && islandVisible) {
     item.inert = true;
-    item.setAttribute('data-leaving', '');
+    item.setAttribute('data-leaving', kind);
     const height = item.offsetHeight;
-    const exit = item.animate([
-      { height: `${height}px`, opacity: 1 },
-      { height: `${height}px`, opacity: 0.7, offset: 0.48 },
-      { height: '0px', opacity: 0 },
-    ], { duration: 280, easing: 'ease-in-out' });
-    exit.onfinish = () => {
+    const exit = kind === 'complete'
+      ? item.animate([
+        { height: `${height}px`, opacity: 1 },
+        { height: `${height}px`, opacity: 0.7, offset: 0.44 },
+        { height: '0px', opacity: 0 },
+      ], { duration: 220, easing: EASE_MORPH })
+      : item.animate([
+        { height: `${height}px`, opacity: 1, transform: 'translate3d(0, 0, 0)' },
+        { height: '0px', opacity: 0, transform: 'translate3d(-6px, 0, 0)' },
+      ], { duration: 175, easing: EASE_EXIT });
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       item.remove();
-      if (!todoList.children.length) todoEmpty.hidden = false;
+      if (!todoList.children.length) todoEmpty.dataset.visible = 'true';
       updateTodoOverflow();
     };
-  } else item.remove();
+    exit.onfinish = cleanup;
+    exit.oncancel = cleanup;
+  } else {
+    item.remove();
+  }
   saveTasks();
-  if (item.isConnected) todoEmpty.hidden = true;
-  updateTodoHeight(true);
+  if (item.isConnected) todoEmpty.dataset.visible = 'false';
+  updateTodoHeight();
   updateTodoOverflow();
   if (moveFocus) {
     const fallback = todoTabs[Number(showDoneTasks)];
@@ -2611,7 +3600,7 @@ function taskItem(task) {
     const keyboard = checkbox.matches(':focus-visible');
     task.done = checkbox.checked;
     if (task.done) task.active = false;
-    removeVisibleTask(item, 'input', keyboard);
+    removeVisibleTask(item, 'input', keyboard, task.done ? 'complete' : 'delete');
   });
 
   const text = document.createElement('span');
@@ -2640,9 +3629,7 @@ function taskItem(task) {
     const isActive = Boolean(task.active);
     pin.setAttribute('aria-pressed', String(isActive));
     pin.setAttribute('aria-label', isActive ? `Unpin ${task.text} from Island` : `Show ${task.text} on Island`);
-    const pinIcon = document.createElement('i');
-    pinIcon.className = 'icon icon-pin';
-    pinIcon.setAttribute('aria-hidden', 'true');
+    const pinIcon = createIcon('pin');
     pin.append(pinIcon);
     pin.addEventListener('click', (event) => {
       toggleActiveTask(task);
@@ -2655,9 +3642,7 @@ function taskItem(task) {
   remove.type = 'button';
   remove.className = 'icon-button';
   remove.setAttribute('aria-label', `Remove ${task.text}`);
-  const icon = document.createElement('i');
-  icon.className = 'icon icon-x';
-  icon.setAttribute('aria-hidden', 'true');
+  const icon = createIcon('x');
   remove.append(icon);
   remove.addEventListener('click', (event) => {
     const index = tasks.indexOf(task);
@@ -2665,7 +3650,7 @@ function taskItem(task) {
     tasks.splice(index, 1);
     clearTimeout(undoTimeout);
     undoTimeout = setTimeout(clearUndo, 3000);
-    removeVisibleTask(item, 'button:last-child', event.detail === 0);
+    removeVisibleTask(item, 'button:last-child', event.detail === 0, 'delete');
   });
 
   actions.append(remove);
@@ -2675,14 +3660,14 @@ function taskItem(task) {
 
 todoTabs.forEach((tab, index) => {
   tab.addEventListener('click', () => {
-    if (showDoneTasks !== Boolean(index)) setTodoStatus(Boolean(index));
+    if (showDoneTasks !== Boolean(index)) setTodoStatus(Boolean(index), false, true);
   });
 });
 byId('todo-tabs').addEventListener('keydown', (event) => {
   const targetByKey = { ArrowLeft: !showDoneTasks, ArrowRight: !showDoneTasks, Home: false, End: true };
   if (!Object.hasOwn(targetByKey, event.key)) return;
   event.preventDefault();
-  setTodoStatus(targetByKey[event.key], true);
+  setTodoStatus(targetByKey[event.key], true, true);
 });
 
 const addTaskButton = todoForm.querySelector('button');
@@ -2697,11 +3682,8 @@ todoForm.addEventListener('submit', (event) => {
   const task = { text, done: false, active: false };
   tasks.unshift(task);
   const row = taskItem(task);
-  if (!reducedMotion.matches) {
-    row.classList.add('task-arrival');
-    row.addEventListener('animationend', () => row.classList.remove('task-arrival'), { once: true });
-  }
   todoList.prepend(row);
+  animateTaskRowEnter(row);
   todoScroll.scrollTop = 0;
   saveTasks();
   updateTodoHeight();
@@ -2712,10 +3694,10 @@ todoForm.addEventListener('submit', (event) => {
   if (!reducedMotion.matches) {
     addTaskMotion?.cancel();
     addTaskMotion = addTaskButton.animate([
-      { scale: 0.9 },
-      { scale: 1.035, offset: 0.65 },
+      { scale: 0.92 },
+      { scale: 1.03, offset: 0.6 },
       { scale: 1 },
-    ], { duration: 180, easing: 'ease-out' });
+    ], { duration: 150, easing: EASE_OUT });
   }
 });
 
@@ -2723,15 +3705,21 @@ setTodoStatus(false);
 todoScroll.addEventListener('scroll', updateTodoOverflow);
 new ResizeObserver(updateTodoOverflow).observe(todoScroll);
 document.fonts.ready.then(() => {
-  if (todoShrinkTimeout === undefined) updateTodoHeight();
+  updateTodoHeight();
 });
 updateClock();
 updateTimer();
+desktopWindow.setReducedMotion?.(reducedMotion.matches);
 if (timer.endsAt !== null) {
   desktopWindow.scheduleTimer?.(timer.endsAt);
   syncTimerBell();
 }
 desktopWindow.onTimerFire?.((info) => updateTimer(Boolean(info?.alarmPlayed)));
+desktopWindow.onSystemResume?.(() => {
+  updateClock();
+  updateTimer();
+  syncTimerBell();
+});
 desktopWindow.onCompletionWave?.((info) => {
   const hiddenMode = Boolean(info?.hidden);
   if (info?.playSound) playTimerBell();
@@ -2739,13 +3727,13 @@ desktopWindow.onCompletionWave?.((info) => {
   playCompletionWave(hiddenMode);
 });
 reducedMotion.addEventListener('change', () => {
+  desktopWindow.setReducedMotion?.(reducedMotion.matches);
   updateTimer();
   updateBrowserProgress();
 });
 measureCompactWidth();
-// The observed contents size their parent, which has its own pointer-region observer.
-// Commit the new pill size outside the current ResizeObserver delivery.
-new ResizeObserver(() => requestAnimationFrame(measureCompactWidth)).observe(compact);
+// Commit changes in compact content width outside ResizeObserver delivery.
+new ResizeObserver(() => requestAnimationFrame(() => measureCompactWidth())).observe(compact);
 new ResizeObserver((entries) => {
   if (pillTimerState === 'idle') return;
   const box = entries[0]?.borderBoxSize?.[0];
@@ -2753,11 +3741,18 @@ new ResizeObserver((entries) => {
   const h = box ? box.blockSize : pillTimer.offsetHeight;
   syncPillTimerGeometry(w, h);
 }).observe(pillTimer);
-pillTimer.addEventListener('transitionend', (event) => {
-  if (pillTimerState !== 'idle' && (event.propertyName === 'width' || event.propertyName === 'height')) {
-    syncPillTimerGeometry();
+const onPillTimerTransitionStop = (event) => {
+  if (event.target !== pillTimer) return;
+  if (event.propertyName === 'width' || event.propertyName === 'height') {
+    if (pillTimerState !== 'idle') syncPillTimerGeometry();
+  } else if (event.propertyName === 'opacity' && pillTimerState === 'idle') {
+    clearTimeout(pillRingIdleResetTimeout);
+    pillRingIdleResetTimeout = undefined;
+    setPillTimerProgress(0);
   }
-});
+};
+pillTimer.addEventListener('transitionend', onPillTimerTransitionStop);
+pillTimer.addEventListener('transitioncancel', onPillTimerTransitionStop);
 
 // Keep the caret in the input's positioning context, including inside scrolled rows.
 (() => {
@@ -2773,6 +3768,9 @@ pillTimer.addEventListener('transitionend', (event) => {
   document.body.append(mirror);
 
   let activeInput = null;
+  let cachedMetrics = null;
+  let lastResizeW = null;
+  let lastResizeH = null;
   let typingTimer;
   let glideFrame;
   let measureFrame;
@@ -2783,6 +3781,20 @@ pillTimer.addEventListener('transitionend', (event) => {
   let targetX = 0;
   let targetY = 0;
   let snapped = false;
+
+  const caretResizeObserver = new ResizeObserver((entries) => {
+    if (!activeInput) return;
+    const entry = entries.find((e) => e.target === activeInput);
+    if (!entry) return;
+    const { width, height } = entry.contentRect;
+    if (cachedMetrics && lastResizeW !== null && lastResizeW === width && lastResizeH === height) return;
+    const isInitial = lastResizeW === null;
+    lastResizeW = width;
+    lastResizeH = height;
+    if (isInitial) return;
+    refreshCaretMetrics(activeInput);
+    scheduleCaret(true, false);
+  });
 
   function isWritableTextInput(el) {
     return (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement)
@@ -2806,13 +3818,17 @@ pillTimer.addEventListener('transitionend', (event) => {
     caret.removeAttribute('data-visible');
     caret.removeAttribute('data-typing');
     if (activeInput) {
+      caretResizeObserver.unobserve(activeInput);
       activeInput.removeAttribute('data-smooth-caret');
       activeInput = null;
     }
+    cachedMetrics = null;
+    lastResizeW = null;
+    lastResizeH = null;
     snapped = false;
   }
 
-  function syncMirrorStyle(input) {
+  function refreshCaretMetrics(input) {
     const cs = getComputedStyle(input);
     const wrap = input instanceof HTMLTextAreaElement;
     mirror.style.whiteSpace = wrap ? 'pre-wrap' : 'pre';
@@ -2827,7 +3843,16 @@ pillTimer.addEventListener('transitionend', (event) => {
     mirror.style.letterSpacing = cs.letterSpacing;
     mirror.style.fontVariantNumeric = cs.fontVariantNumeric;
     mirror.style.textTransform = cs.textTransform;
-    return cs;
+    cachedMetrics = {
+      wrap,
+      padLeft: parseFloat(cs.paddingLeft) || 0,
+      padRight: parseFloat(cs.paddingRight) || 0,
+      borderLeft: parseFloat(cs.borderLeftWidth) || 0,
+      borderRight: parseFloat(cs.borderRightWidth) || 0,
+      fontSize: parseFloat(cs.fontSize) || 14,
+      textAlign: cs.textAlign,
+    };
+    return cachedMetrics;
   }
 
   function stepGlide(now) {
@@ -2868,27 +3893,21 @@ pillTimer.addEventListener('transitionend', (event) => {
     }
     if (caret.parentElement !== host) host.append(caret);
 
-    const cs = syncMirrorStyle(activeInput);
-    const padLeft = parseFloat(cs.paddingLeft) || 0;
-    const padRight = parseFloat(cs.paddingRight) || 0;
-    const borderLeft = parseFloat(cs.borderLeftWidth) || 0;
-    const borderRight = parseFloat(cs.borderRightWidth) || 0;
-    const fontSize = parseFloat(cs.fontSize) || 14;
+    const { wrap, padLeft, padRight, borderLeft, borderRight, fontSize, textAlign } = cachedMetrics || refreshCaretMetrics(activeInput);
     const width = activeInput.offsetWidth;
     const height = activeInput.offsetHeight;
     const contentWidth = width - padLeft - padRight - borderLeft - borderRight;
     const value = activeInput.value;
     if (mirrorText.data !== value) mirrorText.data = value;
-    const wrap = activeInput instanceof HTMLTextAreaElement;
     prefix.setStart(mirrorText, wrap ? start : 0);
     prefix.setEnd(mirrorText, wrap ? Math.min(start + 1, value.length) : start);
     const bounds = prefix.getBoundingClientRect();
     const box = mirror.getBoundingClientRect();
     const beforeWidth = wrap && value ? bounds.left - box.left : bounds.width;
     let originX = borderLeft + padLeft;
-    if (cs.textAlign === 'center' || cs.textAlign === 'right') {
+    if (textAlign === 'center' || textAlign === 'right') {
       const space = Math.max(0, contentWidth - box.width);
-      originX += cs.textAlign === 'center' ? space / 2 : space;
+      originX += textAlign === 'center' ? space / 2 : space;
     }
     const rawX = activeInput.offsetLeft + originX + beforeWidth - activeInput.scrollLeft;
     const minX = activeInput.offsetLeft + borderLeft + padLeft;
@@ -2939,6 +3958,10 @@ pillTimer.addEventListener('transitionend', (event) => {
     if (activeInput !== input) hideCaret();
     activeInput = input;
     activeInput.setAttribute('data-smooth-caret', '');
+    lastResizeW = null;
+    lastResizeH = null;
+    refreshCaretMetrics(input);
+    caretResizeObserver.observe(input);
     snapped = false;
     scheduleCaret(true, false);
   }

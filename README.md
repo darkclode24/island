@@ -19,7 +19,7 @@ Choose **Setup** for everyday use or **Portable** to try Island without installi
 
 Move your pointer away to collapse Island. Pin a task to keep its title next to the clock, even while the timer runs. To schedule a reminder, select a date and type a time followed by a space, like `14:30 Pick up film`.
 
-Press **Alt + Shift + I** to hide or show Island. Right-click the tray icon and choose **Settings** to change the shortcut, adjust the top margin, or launch Island at login.
+Press **Alt + Shift + I** to hide or show Island. Right-click the tray icon and choose **Settings** to change the shortcut, adjust the top margin, switch between 12-hour and 24-hour time, or launch Island at login.
 
 Island saves tasks, events, timer progress, and settings in your Windows profile. Media controls depend on what your browser shares with Windows.
 
@@ -32,4 +32,4 @@ npm ci
 npm start
 ```
 
-Run `npm run check` to check the JavaScript syntax. Use `npm run build` for the installer or `npm run build:portable` for the standalone app. Both write to `dist/`.
+`npm start` builds `src/island-helper.exe` from `native/IslandHelper.cs` first (run `npm run build:helper` to rebuild it standalone). Run `npm run check` to check the JavaScript syntax. Use `npm run build` for the installer or `npm run build:portable` for the standalone app. Both write to `dist/`.
