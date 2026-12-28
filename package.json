@@ -1,6 +1,6 @@
 {
   "name": "island-desktop",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "description": "A compact desktop island for calendar events, media, Pomodoro, and to-dos.",
   "author": "Island",
@@ -9,12 +9,19 @@
     "prestart": "npm run build:helper",
     "start": "electron .",
     "build:helper": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-helper.ps1",
-    "check": "node --check src/main.cjs && node --check src/island-helper.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/settings-preload.cjs && node --check src/settings.js",
+    "check": "node --check src/main.cjs && node --check src/updates.cjs && node --check src/island-helper.cjs && node --check src/browser-media.cjs && node --check src/windows-surface.cjs && node --check src/preload.cjs && node --check src/renderer.js && node --check src/settings-preload.cjs && node --check src/settings.js",
+    "test": "npm run build:helper && node scripts/test-fullscreen.cjs && node --test scripts/test-updates.cjs",
     "build": "npm run build:helper && electron-builder --win nsis",
     "build:portable": "npm run build:helper && electron-builder --win portable"
   },
   "dependencies": {
+    "electron-updater": "6.8.11",
     "geist": "1.10.0"
+  },
+  "overrides": {
+    "electron-updater": {
+      "semver": "7.8.6"
+    }
   },
   "devDependencies": {
     "electron": "45.7.0",
@@ -23,6 +30,11 @@
   "build": {
     "appId": "app.island.desktop",
     "productName": "Island",
+    "publish": {
+      "provider": "github",
+      "owner": "darkclode24",
+      "repo": "island"
+    },
     "asarUnpack": [
       "src/island-helper.exe"
     ],

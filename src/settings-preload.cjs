@@ -2,6 +2,7 @@ const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('islandSettings', {
   getState: () => ipcRenderer.invoke('settings:get'),
+  update: (action) => ipcRenderer.invoke('settings:update', action),
   setShortcut: (accelerator) => ipcRenderer.invoke('settings:set-shortcut', accelerator),
   setSetting: (key, value) => ipcRenderer.invoke('settings:set', key, value),
   toggleIsland: () => ipcRenderer.invoke('settings:toggle-island'),

@@ -8,6 +8,10 @@ const shortcutHint = document.getElementById('shortcut-hint');
 const launchAtLogin = document.getElementById('launch-at-login');
 const loginHint = document.getElementById('login-hint');
 const hideFullscreen = document.getElementById('hide-fullscreen');
+const updateButton = document.getElementById('update');
+const updateStatus = document.getElementById('update-status');
+const dailyUpdates = document.getElementById('auto-update');
+const dailyLabel = document.getElementById('auto-update-label');
 const positionGroup = document.getElementById('horizontal-position');
 const positionHint = document.getElementById('position-hint');
 const topOffsetGroup = document.getElementById('top-offset');
@@ -111,6 +115,29 @@ function setHint(text, isError = false, isWarning = false) {
   shortcutHint.classList.toggle('is-warning', isWarning);
 }
 
+function renderUpdate(update) {
+  const { phase, portable, version, percent, installOnQuit, daily } = update || {};
+  const [message, label, action] = {
+    idle: [portable ? 'Portable edition' : 'Check GitHub for new versions', 'Check for updates', 'check'],
+    checking: ['Looking for updates...', 'Checking...'],
+    current: ['Island is up to date', 'Check again', 'check'],
+    available: [`Version ${version} available`, portable ? 'Open release' : 'Download', portable ? 'release' : 'download'],
+    downloading: [`Downloading v${version}`, percent == null ? 'Starting...' : `${percent}%`],
+    ready: [installOnQuit ? 'Installs when you quit Island' : 'Restart to finish updating', 'Restart now', 'restart'],
+    installing: ['Applying update...', 'Restarting...'],
+    error: ['Update failed. Try again.', 'Retry', 'check'],
+  }[phase] || ['Available in Windows releases', 'Check for updates'];
+  updateStatus.textContent = message;
+  updateStatus.toggleAttribute('data-error', phase === 'error');
+  updateButton.textContent = label;
+  updateButton.dataset.action = action || '';
+  updateButton.disabled = !action;
+  dailyUpdates.disabled = !update;
+  dailyUpdates.checked = Boolean(daily);
+  dailyLabel.textContent = portable ? 'Check daily for portable updates' : 'Auto-update daily';
+  document.getElementById('install-hint').hidden = Boolean(portable);
+}
+
 function render(state) {
   if (!state) return;
   const prevState = currentState;
@@ -119,6 +146,7 @@ function render(state) {
     transientHint = false;
   }
   versionEl.textContent = `v${state.version}`;
+  renderUpdate(state.update);
   if (!recording) {
     shortcutBtn.textContent = formatAccelerator(state.toggleShortcut);
     shortcutBtn.toggleAttribute('data-empty', !state.toggleShortcut);
@@ -311,6 +339,20 @@ launchAtLogin.addEventListener('change', () => {
 
 hideFullscreen.addEventListener('change', () => {
   applySetting('hideInFullscreen', hideFullscreen.checked);
+});
+
+dailyUpdates.addEventListener('change', () => {
+  applySetting('autoUpdateDaily', dailyUpdates.checked);
+});
+
+updateButton.addEventListener('click', async () => {
+  updateButton.disabled = true;
+  try {
+    render(await api.update(updateButton.dataset.action));
+  } catch {
+    render(currentState);
+    updateStatus.textContent = 'Could not update Island. Try again.';
+  }
 });
 
 positionGroup.addEventListener('click', (event) => {

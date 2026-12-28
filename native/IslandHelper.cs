@@ -25,8 +25,8 @@ using Windows.Storage.Streams;
 [assembly: AssemblyProduct("Island")]
 [assembly: AssemblyCompany("Island")]
 [assembly: AssemblyDescription("Native Windows helper for Island surface monitoring and media integration.")]
-[assembly: AssemblyVersion("1.2.0.0")]
-[assembly: AssemblyFileVersion("1.2.0.0")]
+[assembly: AssemblyVersion("1.2.1.0")]
+[assembly: AssemblyFileVersion("1.2.1.0")]
 
 namespace IslandHelper
 {
@@ -181,7 +181,6 @@ namespace IslandHelper
         private const int GWL_EXSTYLE = -20;
         private const long WS_CAPTION = 0x00C00000L;
         private const long WS_THICKFRAME = 0x00040000L;
-        private const long WS_MAXIMIZEBOX = 0x00010000L;
         private const long WS_EX_TOPMOST = 0x00000008L;
 
         private const uint MONITOR_DEFAULTTOPRIMARY = 1;
@@ -657,6 +656,46 @@ namespace IslandHelper
                 || string.Equals(cls, "WorkerW", StringComparison.OrdinalIgnoreCase);
         }
 
+        private static bool IsFullscreenStyleAndBounds(RECT rect, RECT mon, RECT work, long style, bool zoomed)
+        {
+            bool coversMonitor = rect.Left <= mon.Left && rect.Top <= mon.Top
+                && rect.Right >= mon.Right && rect.Bottom >= mon.Bottom;
+            if (!coversMonitor) return false;
+
+            bool hasCaption = (style & WS_CAPTION) == WS_CAPTION;
+            bool hasThickFrame = (style & WS_THICKFRAME) != 0;
+            if (zoomed && hasCaption && hasThickFrame)
+            {
+                return false;
+            }
+            bool autoHideTaskbarWorkArea = Math.Abs(work.Left - mon.Left) <= 2
+                && Math.Abs(work.Top - mon.Top) <= 2
+                && Math.Abs(work.Right - mon.Right) <= 2
+                && Math.Abs(work.Bottom - mon.Bottom) <= 2;
+            // Entering fullscreen from a maximized window drops caption and thickframe
+            // while retaining IsZoomed and WS_MAXIMIZEBOX (a capability, not a frame).
+            if (zoomed && autoHideTaskbarWorkArea && (hasCaption || hasThickFrame))
+            {
+                return false;
+            }
+
+            return true;
+        }
+
+        private static bool UpdateFullscreenState(bool fullscreen, ref bool? lastFullscreen, ref long fullscreenClearedAt, long now)
+        {
+            if (lastFullscreen.HasValue && fullscreen == lastFullscreen.Value)
+            {
+                return false;
+            }
+            if (lastFullscreen == true && !fullscreen)
+            {
+                fullscreenClearedAt = now;
+            }
+            lastFullscreen = fullscreen;
+            return true;
+        }
+
         private static bool IsFullscreenOnMonitor(IntPtr islandHwnd, uint islandPid)
         {
             IntPtr islandMonitor = MonitorFromWindow(islandHwnd, MONITOR_DEFAULTTONEAREST);
@@ -699,30 +738,7 @@ namespace IslandHelper
             RECT rect;
             if (!TryGetVisualRect(fg, out rect)) return false;
 
-            RECT mon = mi.rcMonitor;
-            bool coversMonitor = rect.Left <= mon.Left && rect.Top <= mon.Top
-                && rect.Right >= mon.Right && rect.Bottom >= mon.Bottom;
-            if (!coversMonitor) return false;
-
-            long style = GetWindowLongVal(fg, GWL_STYLE);
-            bool zoomed = IsZoomed(fg);
-            bool hasStandardFrame = (style & WS_CAPTION) == WS_CAPTION && (style & WS_THICKFRAME) != 0;
-            if (zoomed && hasStandardFrame)
-            {
-                return false;
-            }
-            RECT work = mi.rcWork;
-            bool autoHideTaskbarWorkArea = Math.Abs(work.Left - mon.Left) <= 2
-                && Math.Abs(work.Top - mon.Top) <= 2
-                && Math.Abs(work.Right - mon.Right) <= 2
-                && Math.Abs(work.Bottom - mon.Bottom) <= 2;
-            bool hasResizableMaxStyle = (style & (WS_MAXIMIZEBOX | WS_THICKFRAME)) != 0;
-            if (zoomed && autoHideTaskbarWorkArea && hasResizableMaxStyle)
-            {
-                return false;
-            }
-
-            return true;
+            return IsFullscreenStyleAndBounds(rect, mi.rcMonitor, mi.rcWork, GetWindowLongVal(fg, GWL_STYLE), IsZoomed(fg));
         }
 
         private static bool NeedsTopmostRestore(IntPtr islandHwnd, bool allowVisibilityRestore)
@@ -765,7 +781,7 @@ namespace IslandHelper
         private static void RunLoop(int myGen, IntPtr islandHwnd, uint islandPid)
         {
             Stopwatch clock = Stopwatch.StartNew();
-            bool lastFullscreen = false;
+            bool? lastFullscreen = null;
             bool lastPointerBusy = false;
             long lastSurfaceCheckAt = -150;
             long fullscreenClearedAt = -1;
@@ -793,10 +809,8 @@ namespace IslandHelper
                     lastSurfaceCheckAt = now;
                     bool fullscreen = IsFullscreenOnMonitor(islandHwnd, islandPid);
 
-                    if (fullscreen != lastFullscreen)
+                    if (UpdateFullscreenState(fullscreen, ref lastFullscreen, ref fullscreenClearedAt, now))
                     {
-                        lastFullscreen = fullscreen;
-                        if (!fullscreen) fullscreenClearedAt = now;
                         Ipc.EmitBool("surface", "fullscreen", fullscreen);
                     }
 
@@ -822,7 +836,7 @@ namespace IslandHelper
                     }
                 }
 
-                bool idlePolling = (lastFullscreen && Volatile.Read(ref _hideInFullscreen) != 0) || Volatile.Read(ref _userHidden) != 0;
+                bool idlePolling = (lastFullscreen == true && Volatile.Read(ref _hideInFullscreen) != 0) || Volatile.Read(ref _userHidden) != 0;
                 if (idlePolling)
                 {
                     if (lastPointerBusy)

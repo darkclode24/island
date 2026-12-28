@@ -1,7 +1,8 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { app, BrowserWindow, globalShortcut, ipcMain, Menu, powerMonitor, screen, session, Tray } = require('electron');
+const { app, BrowserWindow, globalShortcut, ipcMain, Menu, powerMonitor, screen, session, shell, Tray } = require('electron');
+const { createUpdates } = require('./updates.cjs');
 const { watchBrowserMedia } = require('./browser-media.cjs');
 const { watchWindowsSurface } = require('./windows-surface.cjs');
 const { shutdownHelper } = require('./island-helper.cjs');
@@ -36,6 +37,9 @@ const validClockFormats = new Set(['12h', '24h']);
 const defaultSettings = {
   toggleShortcut: defaultShortcut,
   hideInFullscreen: true,
+  autoUpdateDaily: false,
+  checkPortableDaily: false,
+  lastUpdateCheck: 0,
   topOffset: 12,
   horizontalPosition: 'center',
   customX: 0.5,
@@ -48,6 +52,7 @@ const windowSizes = {
 
 let island;
 let settingsWindow;
+let updates;
 let tray;
 let expanded = false;
 let compactWidth = windowSizes.compact.width;
@@ -413,6 +418,9 @@ function loadSettings() {
       settings = {
         toggleShortcut: typeof raw.toggleShortcut === 'string' ? raw.toggleShortcut.trim() : defaultSettings.toggleShortcut,
         hideInFullscreen: typeof raw.hideInFullscreen === 'boolean' ? raw.hideInFullscreen : defaultSettings.hideInFullscreen,
+        autoUpdateDaily: raw.autoUpdateDaily === true,
+        checkPortableDaily: raw.checkPortableDaily === true,
+        lastUpdateCheck: Number.isSafeInteger(raw.lastUpdateCheck) ? raw.lastUpdateCheck : 0,
         topOffset: validTopOffsets.has(raw.topOffset) ? raw.topOffset : defaultSettings.topOffset,
         horizontalPosition: validHorizontalPositions.has(raw.horizontalPosition) ? raw.horizontalPosition : defaultSettings.horizontalPosition,
         customX: Number.isFinite(raw.customX) ? Math.max(0, Math.min(1, raw.customX)) : defaultSettings.customX,
@@ -456,6 +464,7 @@ function setLaunchAtLogin(enabled) {
 function getSettingsState() {
   return {
     version: app.getVersion(),
+    update: updates?.getState(),
     toggleShortcut: settings.toggleShortcut,
     defaultShortcut,
     shortcutConflict,
@@ -1202,12 +1211,6 @@ function createIsland() {
         },
         onRestored: () => {
           if (!island || island.isDestroyed()) return;
-          // A restarted helper can restore the window without seeing fullscreen end.
-          // It emits "restored" only after checking that no fullscreen app is active.
-          if (hiddenForFullscreen) {
-            setFullscreenHidden(false);
-            return;
-          }
           if (isHidden() || isSystemInactive()) return;
           island.showInactive();
           if (fixedBounds) {
@@ -1258,7 +1261,7 @@ function openSettingsWindow() {
   }
   settingsWindow = new BrowserWindow({
     width: 356,
-    height: 516,
+    height: Math.min(578, screen.getPrimaryDisplay().workArea.height),
     title: 'Island Settings',
     icon: iconPath,
     show: false,
@@ -1381,6 +1384,12 @@ if (!app.requestSingleInstanceLock()) {
     return getSettingsState();
   });
 
+  ipcMain.handle('settings:update', async (event, action) => {
+    if (!isSettingsFrame(event) || !updates) return null;
+    await updates.run(action);
+    return getSettingsState();
+  });
+
   ipcMain.handle('settings:set-shortcut', (event, accelerator) => {
     if (!isSettingsFrame(event)) return null;
     return applyToggleShortcut(accelerator);
@@ -1391,6 +1400,8 @@ if (!app.requestSingleInstanceLock()) {
     if (key === 'launchAtLogin' && typeof value === 'boolean') {
       setLaunchAtLogin(value);
       updateTrayMenu();
+    } else if (key === 'autoUpdateDaily' && typeof value === 'boolean') {
+      updates?.setDaily(value);
     } else if (key === 'hideInFullscreen' && typeof value === 'boolean') {
       settings.hideInFullscreen = value;
       saveSettings();
@@ -1640,6 +1651,21 @@ if (!app.requestSingleInstanceLock()) {
     session.defaultSession.setPermissionCheckHandler(() => false);
     Menu.setApplicationMenu(null);
     loadSettings();
+    if (onWindows && app.isPackaged) {
+      const { NsisUpdater } = require('electron-updater');
+      const portable = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
+      // Standalone portable builds may lack the installer's app-update.yml.
+      const feed = portable ? { provider: 'github', owner: 'darkclode24', repo: 'island' } : undefined;
+      updates = createUpdates({
+        updater: new NsisUpdater(feed),
+        portable,
+        settings,
+        saveSettings,
+        notify: notifySettingsWindow,
+        openRelease: (url) => shell.openExternal(url),
+      });
+      updates.schedule();
+    }
     if (onWindows) {
       app.setAppUserModelId('app.island.desktop');
       createTray();
@@ -1680,6 +1706,7 @@ if (!app.requestSingleInstanceLock()) {
     });
     powerMonitor.on('resume', () => {
       if (quitting) return;
+      updates?.schedule();
       systemSuspended = false;
       reconcileScheduledTimerOnWake();
       if (!isSystemInactive()) {
@@ -1715,6 +1742,7 @@ if (!app.requestSingleInstanceLock()) {
   });
   app.on('before-quit', () => {
     quitting = true;
+    updates?.stop();
     clearRendererRecoveryTimers();
     clearTimeout(alarmFallbackTimer);
     alarmFallbackTimer = undefined;

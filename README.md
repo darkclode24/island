@@ -26,6 +26,8 @@ Move your pointer away to collapse Island, or drag the collapsed pill horizontal
 
 Press **Alt + Shift + I** to hide or show Island. Right-click the tray icon and choose **Settings** to change the shortcut, toggle **Launch at login** or **Auto-hide in fullscreen**, set the horizontal position and top margin, switch between **12-hour** and **24-hour** time, or run **Test pulse**.
 
+In **Settings**, select **Check for updates** to check GitHub. The installed app lets you download a new version and restart when ready. Turn on **Auto-update daily** to download updates in the background and install them when you quit Island. The portable edition can check daily and opens the release page for manual downloads. Both options are off by default.
+
 Island saves tasks, events, timer progress, and settings in your Windows profile. Media controls depend on what your browser or media app shares with Windows.
 
 ## Development
@@ -38,3 +40,5 @@ npm start
 ```
 
 `npm start` builds `src/island-helper.exe` from `native/IslandHelper.cs` first (run `npm run build:helper` to rebuild it standalone). Run `npm run check` to check the JavaScript syntax. Use `npm run build` for the installer or `npm run build:portable` for the standalone app. Both write to `dist/`.
+
+Run `npm test` on Windows to rebuild the helper and test fullscreen detection and updates. For each GitHub release, upload the installer, its `.blockmap` file, and the matching `latest.yml` alongside the portable executable and checksums. The installed app uses these files to update.

@@ -129,6 +129,9 @@ h1 {
 .group {
   display: flex;
   flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  scrollbar-width: thin;
   flex-direction: column;
   padding: 4px 16px;
 }
@@ -359,8 +362,15 @@ body:not([data-ready]) .segmented::before {
     scale var(--dur-press) var(--ease-out);
 }
 
-.pill-button:hover { background: #222; border-color: #3d3d3d; color: #fff; }
-.pill-button:active { scale: 0.96; }
+.pill-button:not(:disabled):hover { background: #222; border-color: #3d3d3d; color: #fff; }
+.pill-button:not(:disabled):active { scale: 0.96; }
+.pill-button:disabled { opacity: 0.55; }
+
+.update-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.update-controls button { flex: none; }
+.daily-updates { display: flex; align-items: center; gap: 7px; font-size: 12px; cursor: pointer; }
+.daily-updates input { margin: 0; accent-color: #fff; cursor: inherit; }
+.daily-updates:has(:disabled) { opacity: 0.55; cursor: default; }
 
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
