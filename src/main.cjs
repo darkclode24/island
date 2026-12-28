@@ -37,7 +37,7 @@ const validClockFormats = new Set(['12h', '24h']);
 const defaultSettings = {
   toggleShortcut: defaultShortcut,
   hideInFullscreen: true,
-  autoUpdateDaily: false,
+  autoUpdateDaily: true,
   checkPortableDaily: false,
   lastUpdateCheck: 0,
   topOffset: 12,
@@ -418,7 +418,7 @@ function loadSettings() {
       settings = {
         toggleShortcut: typeof raw.toggleShortcut === 'string' ? raw.toggleShortcut.trim() : defaultSettings.toggleShortcut,
         hideInFullscreen: typeof raw.hideInFullscreen === 'boolean' ? raw.hideInFullscreen : defaultSettings.hideInFullscreen,
-        autoUpdateDaily: raw.autoUpdateDaily === true,
+        autoUpdateDaily: typeof raw.autoUpdateDaily === 'boolean' ? raw.autoUpdateDaily : defaultSettings.autoUpdateDaily,
         checkPortableDaily: raw.checkPortableDaily === true,
         lastUpdateCheck: Number.isSafeInteger(raw.lastUpdateCheck) ? raw.lastUpdateCheck : 0,
         topOffset: validTopOffsets.has(raw.topOffset) ? raw.topOffset : defaultSettings.topOffset,

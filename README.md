@@ -26,7 +26,7 @@ Move your pointer away to collapse Island, or drag the collapsed pill horizontal
 
 Press **Alt + Shift + I** to hide or show Island. Right-click the tray icon and choose **Settings** to change the shortcut, toggle **Launch at login** or **Auto-hide in fullscreen**, set the horizontal position and top margin, switch between **12-hour** and **24-hour** time, or run **Test pulse**.
 
-In **Settings**, select **Check for updates** to check GitHub. The installed app lets you download a new version and restart when ready. Turn on **Auto-update daily** to download updates in the background and install them when you quit Island. The portable edition can check daily and opens the release page for manual downloads. Both options are off by default.
+The installed app has **Auto-update daily** on by default. It downloads updates in the background and installs them when you quit Island. You can turn it off in **Settings** and use **Check for updates** whenever you like. The portable edition offers optional daily checks and opens the release page for manual downloads.
 
 Island saves tasks, events, timer progress, and settings in your Windows profile. Media controls depend on what your browser or media app shares with Windows.
 
